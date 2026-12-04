@@ -4,8 +4,25 @@ import credentials.backend.memory.protected_pages : ProtectedPages, PageProtecti
 import std.stdio : writeln;
 import std.exception : enforce;
 
-void main()
+void main(string[] args)
 {
+    if (args.length == 2 && args[1] == "--no-lock")
+    {
+        ProtectedPages limited;
+        enforce(limited.allocate(32, PageProtection.bestEffort), "best effort mapping failed");
+        enforce(!limited.evidence.locked, "positive control failed: lock unexpectedly succeeded under zero quota");
+        limited.clear();
+        enforce(!limited.allocate(32, PageProtection.requireLock), "strict lock accepted under zero quota");
+        enforce(limited.empty, "failed strict lock retained mapping");
+        enforce(!limited.allocate(32, PageProtection.requireLockAndDumpExclusion), "combined policy accepted under zero quota");
+        enforce(limited.empty, "failed combined policy retained mapping");
+        enforce(limited.allocate(32, PageProtection.bestEffort), "mapping not reusable after rejection");
+        enforce(!limited.evidence.locked, "incorrect lock evidence");
+        limited.clear();
+        writeln("real zero memory-lock quota qualification PASS");
+        return;
+    }
+    enforce(args.length == 1, "unexpected argument");
     ProtectedPages pages;
     enforce(pages.allocate(4097, PageProtection.bestEffort), "mapping failed");
     pages.withBytes((scope ubyte[] bytes) @safe {
