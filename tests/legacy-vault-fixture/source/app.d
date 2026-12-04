@@ -4,6 +4,7 @@ import credentials : CredentialHandle, CredentialNamespace, CredentialStatus, Se
 import credentials.vault : EncryptedCredentialVault, VaultUnlockMethod;
 import credentials.backend.vault.posix_protector : createVaultUnlockMethodForStore, unlockVaultWithEnvelope;
 import credentials.store : SecretCallback;
+import credentials.backend.vault.protector : VaultWrappingKeySource;
 import std.file : read, write;
 import std.stdio : writeln;
 import std.algorithm.comparison : equal;
@@ -29,12 +30,16 @@ void main(string[] args)
     EncryptedCredentialVault vault;
     CredentialHandle handle;
     VaultUnlockMethod method;
+    const ubyte[] binding = [1, 2, 3];
+    VaultWrappingKeySource keySource = (scope const ubyte[32] salt, scope SecretCallback visitor) @safe {
+        return syntheticKey(salt, visitor);
+    };
     if (args[1] == "generate")
     {
         assert(EncryptedCredentialVault.createNew(path, ns, password, vault) == CredentialStatus.ok);
         auto secret = SecretBuffer(expected);
         assert(vault.save(secret, handle) == CredentialStatus.ok);
-        assert(createVaultUnlockMethodForStore(vault, "synthetic", [cast(ubyte) 1, 2, 3], &syntheticKey, method) == CredentialStatus.ok);
+        assert(createVaultUnlockMethodForStore(vault, "synthetic", binding, keySource, method) == CredentialStatus.ok);
         write(dir ~ "/legacy.envelope", method.serialize());
         write(dir ~ "/legacy.handle", handle.serialize());
         vault.lock();
@@ -54,7 +59,7 @@ void main(string[] args)
     }) == CredentialStatus.ok);
     assert(called);
     vault.lock();
-    assert(unlockVaultWithEnvelope(vault, method, &syntheticKey) == CredentialStatus.ok);
+    assert(unlockVaultWithEnvelope(vault, method, keySource) == CredentialStatus.ok);
     called = false;
     assert(vault.withSecret(handle, (scope const(ubyte)[] bytes) @safe {
         assert(bytes == expected);
