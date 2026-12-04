@@ -140,6 +140,32 @@ struct ProtectedPages
         visitor(data_ is null ? null : data_[0 .. length_]);
     }
 
+    // Read-only scoped access for retained keys.
+    void withReadBytes(scope void delegate(scope const(ubyte)[]) @safe visitor)
+        const scope @trusted
+    {
+        assert(visitor !is null);
+        visitor(data_ is null ? null : data_[0 .. length_]);
+    }
+
+    // Allocate and protect before replacing the old value.
+    bool replace(scope const(ubyte)[] source, PageProtection policy)
+        scope @trusted nothrow @nogc
+    {
+        ProtectedPages next;
+        if (!next.allocate(source.length, policy))
+            return false;
+        next.data_[0 .. source.length] = source[];
+        clear();
+        data_ = next.data_;
+        length_ = next.length_;
+        evidence_ = next.evidence_;
+        next.data_ = null;
+        next.length_ = 0;
+        next.evidence_ = ProtectionEvidence.init;
+        return true;
+    }
+
     void clear() scope @trusted nothrow @nogc
     {
         if (data_ is null)
