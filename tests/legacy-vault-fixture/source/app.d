@@ -7,6 +7,7 @@ import credentials.store : SecretCallback;
 import credentials.backend.vault.protector : VaultWrappingKeySource;
 import credentials.backend.vault.core : vaultAcquire, VaultCoreStatus;
 import std.file : read, write;
+import std.exception : enforce;
 import std.stdio : writeln;
 import std.algorithm.comparison : equal;
 
@@ -22,7 +23,7 @@ private CredentialStatus syntheticKey(scope const ubyte[32] salt, scope SecretCa
 
 void main(string[] args)
 {
-    assert(args.length == 3, "usage: fixture-tool generate|verify directory");
+    enforce(args.length == 3, "usage: fixture-tool generate|verify directory");
     const dir = args[2];
     const path = dir ~ "/legacy.vault";
     auto ns = CredentialNamespace("org.example.legacyfixture");
@@ -37,36 +38,36 @@ void main(string[] args)
     };
     if (args[1] == "generate")
     {
-        assert(EncryptedCredentialVault.createNew(path, ns, password, vault) == CredentialStatus.ok);
+        enforce(EncryptedCredentialVault.createNew(path, ns, password, vault) == CredentialStatus.ok);
         auto secret = SecretBuffer(expected);
-        assert(vault.save(secret, handle) == CredentialStatus.ok);
-        assert(createVaultUnlockMethodForStore(vault, "synthetic", binding, keySource, method) == CredentialStatus.ok);
+        enforce(vault.save(secret, handle) == CredentialStatus.ok);
+        enforce(createVaultUnlockMethodForStore(vault, "synthetic", binding, keySource, method) == CredentialStatus.ok);
         write(dir ~ "/legacy.envelope", method.serialize());
         write(dir ~ "/legacy.handle", handle.serialize());
         vault.lock();
         return;
     }
-    assert(args[1] == "verify");
-    assert(CredentialHandle.tryParse(cast(string)read(dir ~ "/legacy.handle"), handle));
+    enforce(args[1] == "verify");
+    enforce(CredentialHandle.tryParse(cast(string)read(dir ~ "/legacy.handle"), handle));
     auto envelopeBytes = cast(ubyte[])read(dir ~ "/legacy.envelope");
-    assert(VaultUnlockMethod.tryParse(envelopeBytes, method));
-    assert(equal(method.serialize(), envelopeBytes));
-    assert(EncryptedCredentialVault.openExisting(path, ns, vault) == CredentialStatus.ok);
-    assert(vault.unlock(password) == CredentialStatus.ok);
+    enforce(VaultUnlockMethod.tryParse(envelopeBytes, method));
+    enforce(equal(method.serialize(), envelopeBytes));
+    enforce(EncryptedCredentialVault.openExisting(path, ns, vault) == CredentialStatus.ok);
+    enforce(vault.unlock(password) == CredentialStatus.ok);
     bool called;
-    assert(vault.withSecret(handle, (scope const(ubyte)[] bytes) @safe {
-        assert(bytes == expected);
+    enforce(vault.withSecret(handle, (scope const(ubyte)[] bytes) @safe {
+        enforce(bytes == expected);
         called = true;
     }) == CredentialStatus.ok);
-    assert(called);
+    enforce(called);
     vault.lock();
-    assert(unlockVaultWithEnvelope(vault, method, keySource) == CredentialStatus.ok);
+    enforce(unlockVaultWithEnvelope(vault, method, keySource) == CredentialStatus.ok);
     called = false;
-    assert(vault.withSecret(handle, (scope const(ubyte)[] bytes) @safe {
-        assert(bytes == expected);
+    enforce(vault.withSecret(handle, (scope const(ubyte)[] bytes) @safe {
+        enforce(bytes == expected);
         called = true;
     }) == CredentialStatus.ok);
-    assert(called);
+    enforce(called);
     vault.lock();
     // Exercise the fixed wire bytes directly, without modifying the source fixture.
     auto image = cast(ubyte[])read(path);
@@ -74,38 +75,38 @@ void main(string[] args)
     auto locator = handleText[$ - 32 .. $];
     auto wrong = SecretBuffer(cast(const(ubyte)[]) "incorrect-fixture-password");
     called = false;
-    assert(vaultAcquire(image, ns, wrong, locator,
+    enforce(vaultAcquire(image, ns, wrong, locator,
         (scope const(ubyte)[] bytes) @safe { called = true; }) ==
         VaultCoreStatus.permissionDenied);
-    assert(!called);
+    enforce(!called);
     foreach (offset; [8, 12, 14])
     {
         auto changed = image.dup;
         changed[offset] = 0xff;
         called = false;
-        assert(vaultAcquire(changed, ns, password, locator,
+        enforce(vaultAcquire(changed, ns, password, locator,
             (scope const(ubyte)[] bytes) @safe { called = true; }) ==
             VaultCoreStatus.corruptData);
-        assert(!called);
+        enforce(!called);
     }
     foreach (cut; [cast(size_t)0, 8, 28, image.length - 1])
     {
         called = false;
-        assert(vaultAcquire(image[0 .. cut], ns, password, locator,
+        enforce(vaultAcquire(image[0 .. cut], ns, password, locator,
             (scope const(ubyte)[] bytes) @safe { called = true; }) ==
             VaultCoreStatus.corruptData);
-        assert(!called);
+        enforce(!called);
     }
     auto changedEnvelope = envelopeBytes.dup;
     changedEnvelope[8] = 0xff;
     VaultUnlockMethod rejected;
-    assert(!VaultUnlockMethod.tryParse(changedEnvelope, rejected));
-    assert(!VaultUnlockMethod.tryParse(envelopeBytes[0 .. $ - 1], rejected));
+    enforce(!VaultUnlockMethod.tryParse(changedEnvelope, rejected));
+    enforce(!VaultUnlockMethod.tryParse(envelopeBytes[0 .. $ - 1], rejected));
     changedEnvelope = envelopeBytes.dup;
     // v1 wrapped key starts after magic, lengths, vault ID, salt and nonce.
     changedEnvelope[88] ^= 1;
-    assert(VaultUnlockMethod.tryParse(changedEnvelope, rejected));
-    assert(unlockVaultWithEnvelope(vault, rejected, keySource) ==
+    enforce(VaultUnlockMethod.tryParse(changedEnvelope, rejected));
+    enforce(unlockVaultWithEnvelope(vault, rejected, keySource) ==
         CredentialStatus.permissionDenied);
     VaultWrappingKeySource wrongSource =
         (scope const ubyte[32] salt, scope SecretCallback visitor) @safe {
@@ -113,10 +114,10 @@ void main(string[] args)
             visitor(key[]);
             return CredentialStatus.ok;
         };
-    assert(unlockVaultWithEnvelope(vault, method, wrongSource) ==
+    enforce(unlockVaultWithEnvelope(vault, method, wrongSource) ==
         CredentialStatus.permissionDenied);
     // Positive control: failed attempts must leave the valid method usable.
-    assert(unlockVaultWithEnvelope(vault, method, keySource) == CredentialStatus.ok);
+    enforce(unlockVaultWithEnvelope(vault, method, keySource) == CredentialStatus.ok);
     vault.lock();
     writeln("legacy fixture verified (positive and negative cases)");
 }
