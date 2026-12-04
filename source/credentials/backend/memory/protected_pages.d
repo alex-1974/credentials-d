@@ -56,6 +56,15 @@ private bool meetsPolicy(PageProtection policy, ProtectionEvidence evidence)
     }
 }
 
+// Shared by the actual release path and the optimized qualification harness.
+// Keep the stores volatile even when the caller immediately unmaps memory.
+pragma(inline, false)
+void wipeProtectedBytes(scope ubyte[] bytes) @trusted nothrow @nogc
+{
+    foreach (i; 0 .. bytes.length)
+        volatileStore(bytes.ptr + i, cast(ubyte)0);
+}
+
 struct ProtectedPages
 {
     private ubyte* data_;
@@ -135,8 +144,7 @@ struct ProtectedPages
     {
         if (data_ is null)
             return;
-        foreach (i; 0 .. length_)
-            volatileStore(data_ + i, cast(ubyte)0);
+        wipeProtectedBytes(data_[0 .. length_]);
 
         // Wipe before releasing the lock and mapping.
         version (Windows)
