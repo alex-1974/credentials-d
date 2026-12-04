@@ -4,6 +4,7 @@
 module credentials.backend.memory.protected_pages;
 
 import core.volatile : volatileStore;
+import core.stdc.stdlib : abort;
 
 version (Windows)
 {
@@ -115,6 +116,13 @@ struct ProtectedPages
                 MAP_PRIVATE | MAP_ANON, -1, 0);
             if (p == MAP_FAILED)
                 return false;
+            // Null is reserved as the empty-owner sentinel.
+            if (p is null)
+            {
+                if (munmap(p, length) != 0)
+                    abort();
+                return false;
+            }
             data_ = cast(ubyte*) p;
             length_ = length;
             evidence_.locked = !failLock && mlock(data_, length) == 0;
@@ -177,13 +185,15 @@ struct ProtectedPages
         {
             if (evidence_.locked)
                 VirtualUnlock(data_, length_);
-            VirtualFree(data_, 0, MEM_RELEASE);
+            if (VirtualFree(data_, 0, MEM_RELEASE) == 0)
+                abort();
         }
         else version (Posix)
         {
             if (evidence_.locked)
                 munlock(data_, length_);
-            munmap(data_, length_);
+            if (munmap(data_, length_) != 0)
+                abort();
         }
         data_ = null;
         length_ = 0;
