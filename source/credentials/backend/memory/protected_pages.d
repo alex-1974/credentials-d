@@ -1,0 +1,161 @@
+/** Internal page-isolated allocation for secret material.
+ * No global dump policy, no external crypto dependency.
+ */
+module credentials.backend.memory.protected_pages;
+
+import core.volatile : volatileStore;
+
+version (Windows)
+{
+    import core.sys.windows.windows : VirtualAlloc, VirtualFree, VirtualLock,
+        MEM_COMMIT, MEM_RESERVE, MEM_RELEASE, PAGE_READWRITE;
+}
+else version (Posix)
+{
+    import core.sys.posix.sys.mman : mmap, munmap, mlock, MAP_ANON,
+        MAP_PRIVATE, MAP_FAILED, PROT_READ, PROT_WRITE;
+    version (linux)
+    {
+        import core.sys.posix.sys.mman : madvise, MADV_DONTDUMP;
+    }
+}
+
+package(credentials):
+
+enum PageProtection
+{
+    bestEffort,
+    requireLock,
+    requireLockAndDumpExclusion
+}
+
+struct ProtectionEvidence
+{
+    bool locked;
+    bool dumpExcluded;
+}
+
+struct ProtectedPages
+{
+    private ubyte* data_;
+    private size_t length_;
+    private ProtectionEvidence evidence_;
+
+    @disable this(this);
+
+    @property bool empty() const @safe nothrow @nogc
+    {
+        return data_ is null;
+    }
+
+    @property ProtectionEvidence evidence() const @safe nothrow @nogc
+    {
+        return evidence_;
+    }
+
+    // No implicit fallback. A strict requirement is checked before any
+    // caller plaintext is copied. On failure the original value remains.
+    bool allocate(size_t length, PageProtection policy) @trusted nothrow @nogc
+    {
+        if (!empty || length == 0)
+            return false;
+        if (policy != PageProtection.bestEffort &&
+            policy != PageProtection.requireLock &&
+            policy != PageProtection.requireLockAndDumpExclusion)
+            return false;
+
+        version (Windows)
+        {
+            data_ = cast(ubyte*) VirtualAlloc(null, length,
+                MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (data_ is null)
+                return false;
+            length_ = length;
+            evidence_.locked = VirtualLock(data_, length) != 0;
+        }
+        else version (Posix)
+        {
+            auto p = mmap(null, length, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p == MAP_FAILED)
+                return false;
+            data_ = cast(ubyte*) p;
+            length_ = length;
+            evidence_.locked = mlock(data_, length) == 0;
+            version (linux)
+                evidence_.dumpExcluded = madvise(data_, length, MADV_DONTDUMP) == 0;
+        }
+        else
+            return false;
+
+        if ((policy != PageProtection.bestEffort && !evidence_.locked) ||
+            (policy == PageProtection.requireLockAndDumpExclusion &&
+                !evidence_.dumpExcluded))
+        {
+            clear();
+            return false;
+        }
+        return true;
+    }
+
+    // Internal scoped use only. Never return the backing pointer.
+    void withBytes(scope void delegate(scope ubyte[]) @safe visitor)
+        scope @trusted
+    {
+        assert(visitor !is null);
+        visitor(data_ is null ? null : data_[0 .. length_]);
+    }
+
+    void clear() scope @trusted nothrow @nogc
+    {
+        if (data_ is null)
+            return;
+        foreach (i; 0 .. length_)
+            volatileStore(data_ + i, cast(ubyte)0);
+
+        // Releasing the isolated mapping also releases its page locks.
+        version (Windows)
+            VirtualFree(data_, 0, MEM_RELEASE);
+        else version (Posix)
+            munmap(data_, length_);
+        data_ = null;
+        length_ = 0;
+        evidence_ = ProtectionEvidence.init;
+    }
+
+    ~this() @trusted nothrow @nogc
+    {
+        clear();
+    }
+}
+
+@("isolated pages report actual protection and release ownership")
+unittest
+{
+    version (Windows) enum supported = true;
+    else version (Posix) enum supported = true;
+    else enum supported = false;
+    static if (supported)
+    {
+        ProtectedPages pages;
+        assert(!pages.allocate(0, PageProtection.bestEffort));
+        assert(pages.allocate(32, PageProtection.bestEffort));
+        assert(!pages.allocate(32, PageProtection.bestEffort));
+        pages.withBytes((scope ubyte[] bytes) @safe {
+            assert(bytes.length == 32);
+            assert(bytes[0] == 0);
+            bytes[] = 0xA5;
+        });
+        pages.clear();
+        assert(pages.empty);
+        assert(!pages.evidence.locked && !pages.evidence.dumpExcluded);
+        pages.clear();
+
+        const admitted = pages.allocate(32, PageProtection.requireLock);
+        assert(admitted ? pages.evidence.locked : pages.empty);
+        pages.clear();
+        const strict = pages.allocate(32, PageProtection.requireLockAndDumpExclusion);
+        assert(strict ? (pages.evidence.locked && pages.evidence.dumpExcluded) : pages.empty);
+        pages.clear();
+    }
+}
