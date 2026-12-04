@@ -148,6 +148,16 @@ jobs:
             --compiler="$DC" \
             --force
 
+      - name: POSIX encrypted-vault integration in release
+        shell: bash
+        run: |
+          dub run --root=tests/encrypted-vault-posix-integration --build=release --compiler="$DC" --force
+
+      - name: Inventory assertion call sites for review
+        shell: bash
+        run: |
+          git grep -n -E '\bassert[[:space:]]*\(' -- 'source/**/*.d' 'backends/**/*.d' || test "$?" -eq 1
+
       - name: Encrypted-vault consumer example
         shell: bash
         run: |
