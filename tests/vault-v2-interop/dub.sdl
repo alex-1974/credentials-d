@@ -1,0 +1,4 @@
+name "vault-v2-interop"
+targetType "executable"
+dependency "credentials-d:encrypted-vault" path="../.."
+libs "sodium"
