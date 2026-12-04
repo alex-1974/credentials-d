@@ -64,11 +64,58 @@ def authenticated():
     vectors["plaintext"] = plaintext
     return vectors
 
+def verify_writer(path):
+    # Independent decoder for the single-method writer qualification case.
+    from pathlib import Path
+    raw = Path(path).read_bytes()
+    h = struct.unpack_from("<8sHHHHHHIQ16s16sQ24sI", raw)
+    magic, version, suite, codec, flags, n, count, m, c, vid, gen, rev, nonce, reserved = h
+    if (magic, version, suite, codec, flags, count, m, rev, reserved) != (b"CREDVLT2", 2, 1, 1, 0, 1, 128, 1, 0):
+        raise ValueError("unexpected header")
+    ns = raw[100:100+n]
+    if ns != b"org.example.writer" or vid != b"B"*16 or not any(gen) or len(raw) != 100+n+m+c:
+        raise ValueError("identity or length mismatch")
+    entry = raw[100+n:100+n+m]
+    length, mid, kind, revision, kdf, flags, ops, mem, wn = struct.unpack_from("<I16sHHHHIQ24s", entry)
+    if (length, kind, revision, kdf, flags, ops, mem) != (128, 1, 1, 1, 0, 3, 64*1024*1024) or not any(mid):
+        raise ValueError("unexpected method")
+    lib = C.CDLL(ctypes.util.find_library("sodium"))
+    if lib.sodium_init() < 0:
+        raise RuntimeError("sodium_init failed")
+    pwhash = lib.crypto_pwhash
+    pwhash.argtypes = [C.c_void_p, C.c_ulonglong, C.c_void_p, C.c_ulonglong, C.c_void_p, C.c_ulonglong, C.c_size_t, C.c_int]
+    pwhash.restype = C.c_int
+    decrypt = lib.crypto_aead_xchacha20poly1305_ietf_decrypt
+    decrypt.argtypes = [C.c_void_p, C.POINTER(C.c_ulonglong), C.c_void_p, C.c_void_p, C.c_ulonglong, C.c_void_p, C.c_ulonglong, C.c_void_p, C.c_void_p]
+    decrypt.restype = C.c_int
+    def open_aead(cipher, aad, nonce, key):
+        if len(cipher) < 16:
+            raise ValueError("short ciphertext")
+        out = C.create_string_buffer(len(cipher)-16)
+        actual = C.c_ulonglong()
+        if decrypt(out, C.byref(actual), None, cipher, len(cipher), aad, len(aad), nonce, key) != 0 or actual.value != len(cipher)-16:
+            raise ValueError("authentication failed")
+        return out.raw
+    password = b"public-writer-password"
+    kek = C.create_string_buffer(32)
+    if pwhash(kek, 32, password, len(password), entry[64:80], ops, mem, 2) != 0:
+        raise RuntimeError("KDF failed")
+    wrap = b"credentials-d:wrap:v2" + raw[8:14] + raw[16:18] + ns + vid + gen + entry[:80]
+    key = open_aead(entry[80:], wrap, wn, kek.raw)
+    pos = 100+n+m
+    plain = open_aead(raw[pos:], b"credentials-d:payload:v2"+raw[:pos], nonce, key)
+    expected = bytes.fromhex("504c443101000000000102030405060708090a0b0c0d0e0f040000004100ff42")
+    if plain != expected:
+        raise ValueError("payload mismatch")
+    print("Python v2 writer interoperability PASS")
+
 if __name__ == "__main__":
     if len(sys.argv) == 1:
         print(image().hex())
     elif sys.argv[1:] == ["--authenticated"]:
         for name, value in authenticated().items():
             print(name, value.hex())
+    elif len(sys.argv) == 3 and sys.argv[1] == "--verify-writer":
+        verify_writer(sys.argv[2])
     else:
-        raise SystemExit("usage: generate.py [--authenticated]")
+        raise SystemExit("usage: generate.py [--authenticated | --verify-writer path]")
