@@ -6,6 +6,7 @@
 module credentials.backend.vault.core;
 
 import credentials.backend.vault.sodium;
+import credentials.backend.vault.kdf_policy : KdfProfile, legacyWriteProfile, acceptsLegacyRead, tryAdmitKdf, releaseKdf;
 import credentials.backend.vault.suites : legacyVaultVersion, argon2id13Id, acceptsLegacyVault;
 import credentials.backend.vault.session : VaultSession;
 import credentials.namespace : CredentialNamespace;
@@ -28,12 +29,8 @@ enum VaultCoreStatus
 private:
 enum ushort formatVersion = legacyVaultVersion;
 enum ushort kdfArgon2id = argon2id13Id;
-enum uint defaultOps = 3;
-enum ulong defaultMemBytes = 64UL * 1024 * 1024;
-enum uint minOps = 1;
-enum uint maxOps = 10;
-enum ulong minMemBytes = 8UL * 1024 * 1024;
-enum ulong maxMemBytes = 512UL * 1024 * 1024;
+enum uint defaultOps = legacyWriteProfile.ops;
+enum ulong defaultMemBytes = legacyWriteProfile.memory;
 enum size_t maxRecords = 4096;
 enum size_t maxSecretBytes = 64 * 1024;
 enum size_t maxPayloadBytes = 16 * 1024 * 1024;
@@ -335,13 +332,7 @@ bool validNamespaceBytes(scope const(ubyte)[] text)
 
 bool validKdf(uint ops, ulong memBytes) @nogc nothrow @safe
 {
-    if (ops < minOps || ops > maxOps)
-        return false;
-    if (memBytes < minMemBytes || memBytes > maxMemBytes)
-        return false;
-    if (memBytes > size_t.max)
-        return false;
-    return true;
+    return acceptsLegacyRead(KdfProfile(ops, memBytes));
 }
 
 VaultCoreStatus parseHeader(
@@ -484,6 +475,11 @@ bool deriveKekBytes(
     ref ubyte[vaultKeyBytes] kek
 ) @trusted
 {
+    const profile = KdfProfile(ops, memBytes);
+    if (!tryAdmitKdf(profile))
+        return false;
+    scope(exit) releaseKdf(profile);
+
     const(char)* passwordPtr =
         bytes.length == 0 ? null : cast(const(char)*)bytes.ptr;
 
