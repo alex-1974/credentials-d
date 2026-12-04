@@ -56,6 +56,17 @@ jobs:
           python3 tests/vault-v2-vectors/generate.py | diff -u tests/vault-v2-vectors/framing.hex -
           python3 tests/vault-v2-vectors/generate.py --authenticated | diff -u tests/vault-v2-vectors/authenticated.txt -
 
+      - name: Candidate v2 release interoperability
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          dub run --root=tests/vault-v2-interop --compiler="$DC" --build=release --force -- generate "$work/candidate.vault"
+          python3 tests/vault-v2-vectors/generate.py --verify-writer "$work/candidate.vault"
+          dub run --root=tests/vault-v2-interop --compiler="$DC" --build=debug --force -- verify "$work/candidate.vault"
+
       - name: Encrypted-vault subpackage tests
         shell: bash
         run: |
