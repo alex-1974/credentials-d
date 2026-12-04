@@ -434,15 +434,24 @@ ubyte[] buildWrapAd(
 
     auto result = new ubyte[total];
     Writer w = Writer(result, 0);
-    assert(w.putAscii(domain));
-    assert(w.putU16(formatVersion));
-    assert(w.putU16(cast(ushort)nsText.length));
-    assert(w.putU32(ops));
-    assert(w.putU64(memBytes));
-    assert(w.put(salt[]));
-    assert(w.put(vaultId[]));
-    assert(w.putAscii(nsText));
-    assert(w.pos == result.length);
+    if (!w.putAscii(domain))
+        return null;
+    if (!w.putU16(formatVersion))
+        return null;
+    if (!w.putU16(cast(ushort)nsText.length))
+        return null;
+    if (!w.putU32(ops))
+        return null;
+    if (!w.putU64(memBytes))
+        return null;
+    if (!w.put(salt[]))
+        return null;
+    if (!w.put(vaultId[]))
+        return null;
+    if (!w.putAscii(nsText))
+        return null;
+    if (w.pos != result.length)
+        return null;
     return result;
 }
 
@@ -459,11 +468,16 @@ ubyte[] buildPayloadAd(
 
     auto result = new ubyte[total];
     Writer w = Writer(result, 0);
-    assert(w.putAscii(domain));
-    assert(w.putU16(formatVersion));
-    assert(w.put(vaultId[]));
-    assert(w.putAscii(nsText));
-    assert(w.pos == result.length);
+    if (!w.putAscii(domain))
+        return null;
+    if (!w.putU16(formatVersion))
+        return null;
+    if (!w.put(vaultId[]))
+        return null;
+    if (!w.putAscii(nsText))
+        return null;
+    if (w.pos != result.length)
+        return null;
     return result;
 }
 
@@ -782,12 +796,16 @@ ubyte[] buildPayload(
         return null;
 
     auto result = new ubyte[total];
+    bool complete;
+    scope(exit) if (!complete) zero(result);
     Writer w = Writer(result, 0);
 
-    assert(w.put(payloadMagic[]));
+    if (!w.put(payloadMagic[]))
+        return null;
     const count =
         cast(uint)(records.length + (appendRecord ? 1 : 0));
-    assert(w.putU32(count));
+    if (!w.putU32(count))
+        return null;
 
     foreach (i, ref const record; records)
     {
@@ -810,19 +828,27 @@ ubyte[] buildPayload(
             ];
         }
 
-        assert(w.put(record.id[]));
-        assert(w.putU32(cast(uint)bytes.length));
-        assert(w.put(bytes));
+        if (!w.put(record.id[]))
+            return null;
+        if (!w.putU32(cast(uint)bytes.length))
+            return null;
+        if (!w.put(bytes))
+            return null;
     }
 
     if (appendRecord)
     {
-        assert(w.put(appendId[]));
-        assert(w.putU32(cast(uint)replacement.length));
-        assert(w.put(replacement));
+        if (!w.put(appendId[]))
+            return null;
+        if (!w.putU32(cast(uint)replacement.length))
+            return null;
+        if (!w.put(replacement))
+            return null;
     }
 
-    assert(w.pos == result.length);
+    if (w.pos != result.length)
+        return null;
+    complete = true;
     return result;
 }
 
@@ -830,8 +856,10 @@ ubyte[] emptyPayload() @safe
 {
     auto result = new ubyte[payloadMagic.length + 4];
     Writer w = Writer(result, 0);
-    assert(w.put(payloadMagic[]));
-    assert(w.putU32(0));
+    if (!w.put(payloadMagic[]))
+        return null;
+    if (!w.putU32(0))
+        return null;
     return result;
 }
 
@@ -852,22 +880,38 @@ ubyte[] serializeImage(
     auto result = new ubyte[total];
     Writer w = Writer(result, 0);
 
-    assert(w.put(vaultMagic[]));
-    assert(w.putU16(formatVersion));
-    assert(w.putU16(cast(ushort)nsText.length));
-    assert(w.putU16(kdfArgon2id));
-    assert(w.putU16(0));
-    assert(w.putU32(header.ops));
-    assert(w.putU64(header.memBytes));
-    assert(w.put(header.salt[]));
-    assert(w.put(header.vaultId[]));
-    assert(w.put(header.wrapNonce[]));
-    assert(w.put(header.wrappedKey[]));
-    assert(w.put(header.payloadNonce[]));
-    assert(w.putU64(payloadCipher.length));
-    assert(w.putAscii(nsText));
-    assert(w.put(payloadCipher));
-    assert(w.pos == result.length);
+    if (!w.put(vaultMagic[]))
+        return null;
+    if (!w.putU16(formatVersion))
+        return null;
+    if (!w.putU16(cast(ushort)nsText.length))
+        return null;
+    if (!w.putU16(kdfArgon2id))
+        return null;
+    if (!w.putU16(0))
+        return null;
+    if (!w.putU32(header.ops))
+        return null;
+    if (!w.putU64(header.memBytes))
+        return null;
+    if (!w.put(header.salt[]))
+        return null;
+    if (!w.put(header.vaultId[]))
+        return null;
+    if (!w.put(header.wrapNonce[]))
+        return null;
+    if (!w.put(header.wrappedKey[]))
+        return null;
+    if (!w.put(header.payloadNonce[]))
+        return null;
+    if (!w.putU64(payloadCipher.length))
+        return null;
+    if (!w.putAscii(nsText))
+        return null;
+    if (!w.put(payloadCipher))
+        return null;
+    if (w.pos != result.length)
+        return null;
 
     return result;
 }
@@ -1446,8 +1490,10 @@ VaultCoreStatus vaultRemoveUnlocked(
     auto nextPayload = new ubyte[total];
     scope(exit) zero(nextPayload);
     Writer w = Writer(nextPayload, 0);
-    assert(w.put(payloadMagic[]));
-    assert(w.putU32(cast(uint)(records.length - 1)));
+    if (!w.put(payloadMagic[]))
+        return VaultCoreStatus.backendFailure;
+    if (!w.putU32(cast(uint)(records.length - 1)))
+        return VaultCoreStatus.backendFailure;
 
     foreach (i, ref const record; records)
     {
@@ -1458,12 +1504,15 @@ VaultCoreStatus vaultRemoveUnlocked(
             record.secretLength > plaintext.length - record.secretOffset)
             return VaultCoreStatus.corruptData;
 
-        assert(w.put(record.id[]));
-        assert(w.putU32(cast(uint)record.secretLength));
-        assert(w.put(plaintext[
+        if (!w.put(record.id[]))
+            return VaultCoreStatus.backendFailure;
+        if (!w.putU32(cast(uint)record.secretLength))
+            return VaultCoreStatus.backendFailure;
+        if (!w.put(plaintext[
             record.secretOffset ..
             record.secretOffset + record.secretLength
-        ]));
+        ]))
+            return VaultCoreStatus.backendFailure;
     }
 
     ubyte[] nextCipher;
@@ -1864,8 +1913,10 @@ VaultCoreStatus vaultRemove(
     auto nextPayload = new ubyte[total];
     scope(exit) zero(nextPayload);
     Writer w = Writer(nextPayload, 0);
-    assert(w.put(payloadMagic[]));
-    assert(w.putU32(cast(uint)(records.length - 1)));
+    if (!w.put(payloadMagic[]))
+        return VaultCoreStatus.backendFailure;
+    if (!w.putU32(cast(uint)(records.length - 1)))
+        return VaultCoreStatus.backendFailure;
 
     foreach (i, ref const record; records)
     {
@@ -1875,12 +1926,15 @@ VaultCoreStatus vaultRemove(
             record.secretLength > plaintext.length - record.secretOffset)
             return VaultCoreStatus.corruptData;
 
-        assert(w.put(record.id[]));
-        assert(w.putU32(cast(uint)record.secretLength));
-        assert(w.put(plaintext[
+        if (!w.put(record.id[]))
+            return VaultCoreStatus.backendFailure;
+        if (!w.putU32(cast(uint)record.secretLength))
+            return VaultCoreStatus.backendFailure;
+        if (!w.put(plaintext[
             record.secretOffset ..
             record.secretOffset + record.secretLength
-        ]));
+        ]))
+            return VaultCoreStatus.backendFailure;
     }
 
     ubyte[] nextCipher;
