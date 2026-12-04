@@ -6,6 +6,15 @@ import std.exception : enforce;
 
 void main(string[] args)
 {
+    version (ProtectedMemoryQualification)
+    {
+        if (args.length == 2 && args[1] == "--release-failure")
+        {
+            import credentials.backend.memory.protected_pages : qualifyReleaseFailure;
+            qualifyReleaseFailure();
+            enforce(false, "injected release failure returned");
+        }
+    }
     if (args.length == 2 && args[1] == "--no-lock")
     {
         ProtectedPages limited;
