@@ -44,6 +44,18 @@ struct ProtectionEvidence
     bool dumpExcluded;
 }
 
+private bool meetsPolicy(PageProtection policy, ProtectionEvidence evidence)
+    @safe pure nothrow @nogc
+{
+    final switch (policy)
+    {
+        case PageProtection.bestEffort: return true;
+        case PageProtection.requireLock: return evidence.locked;
+        case PageProtection.requireLockAndDumpExclusion:
+            return evidence.locked && evidence.dumpExcluded;
+    }
+}
+
 struct ProtectedPages
 {
     private ubyte* data_;
@@ -66,7 +78,13 @@ struct ProtectedPages
     // caller plaintext is copied. On failure the original value remains.
     bool allocate(size_t length, PageProtection policy) @trusted nothrow @nogc
     {
-        if (!empty || length == 0)
+        return allocateImpl(length, policy, false, false, false);
+    }
+
+    private bool allocateImpl(size_t length, PageProtection policy,
+        bool failMap, bool failLock, bool failDump) @trusted nothrow @nogc
+    {
+        if (!empty || length == 0 || failMap)
             return false;
         if (policy != PageProtection.bestEffort &&
             policy != PageProtection.requireLock &&
@@ -80,7 +98,7 @@ struct ProtectedPages
             if (data_ is null)
                 return false;
             length_ = length;
-            evidence_.locked = VirtualLock(data_, length) != 0;
+            evidence_.locked = !failLock && VirtualLock(data_, length) != 0;
         }
         else version (Posix)
         {
@@ -90,16 +108,14 @@ struct ProtectedPages
                 return false;
             data_ = cast(ubyte*) p;
             length_ = length;
-            evidence_.locked = mlock(data_, length) == 0;
+            evidence_.locked = !failLock && mlock(data_, length) == 0;
             version (LinuxDumpAdvice)
-                evidence_.dumpExcluded = madvise(data_, length, MADV_DONTDUMP) == 0;
+                evidence_.dumpExcluded = !failDump && madvise(data_, length, MADV_DONTDUMP) == 0;
         }
         else
             return false;
 
-        if ((policy != PageProtection.bestEffort && !evidence_.locked) ||
-            (policy == PageProtection.requireLockAndDumpExclusion &&
-                !evidence_.dumpExcluded))
+        if (!meetsPolicy(policy, evidence_))
         {
             clear();
             return false;
@@ -175,4 +191,43 @@ unittest
         assert(strict ? (pages.evidence.locked && pages.evidence.dumpExcluded) : pages.empty);
         pages.clear();
     }
+}
+
+@("forced protection failures preserve the fail-closed contract")
+unittest
+{
+    version (Windows) enum supported = true;
+    else version (Posix) enum supported = true;
+    else enum supported = false;
+    static if (supported)
+    {
+        ProtectedPages pages;
+        assert(!pages.allocateImpl(32, PageProtection.bestEffort, true, false, false));
+        assert(pages.empty);
+        assert(!pages.allocateImpl(32, PageProtection.requireLock, false, true, false));
+        assert(pages.empty);
+        assert(!pages.evidence.locked && !pages.evidence.dumpExcluded);
+        assert(!pages.allocateImpl(32, PageProtection.requireLockAndDumpExclusion,
+            false, false, true));
+        assert(pages.empty);
+        assert(pages.allocateImpl(32, PageProtection.bestEffort, false, true, true));
+        assert(!pages.evidence.locked && !pages.evidence.dumpExcluded);
+        pages.clear();
+        assert(pages.allocate(32, PageProtection.bestEffort));
+        pages.clear();
+    }
+}
+
+@("policy truth table does not conflate lock and dump protection")
+unittest
+{
+    foreach (locked; [false, true])
+        foreach (dumpExcluded; [false, true])
+        {
+            auto evidence = ProtectionEvidence(locked, dumpExcluded);
+            assert(meetsPolicy(PageProtection.bestEffort, evidence));
+            assert(meetsPolicy(PageProtection.requireLock, evidence) == locked);
+            assert(meetsPolicy(PageProtection.requireLockAndDumpExclusion, evidence)
+                == (locked && dumpExcluded));
+        }
 }
