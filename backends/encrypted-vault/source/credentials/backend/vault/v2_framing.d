@@ -139,3 +139,24 @@ unittest
         assert(!inspectV2Framing(changed[], layout));
     }
 }
+
+@("independent two-method framing vector and canonical ordering")
+unittest
+{
+    immutable ubyte[] golden = x"43524544564c5432020001000100000012000200000100001800000000000000565656565656565656565656565656564747474747474747474747474747474701000000000000004e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e000000006f72672e6578616d706c652e766563746f72800000000101010101010101010101010101010101000100010000000300000000000004000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b151515151515151515151515151515151f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f800000000202020202020202020202020202020201000100010000000300000000000004000000000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c16161616161616161616161616161616202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020000102030405060708090a0b0c0d0e0f1011121314151617";
+    V2Layout layout;
+    assert(inspectV2Framing(golden, layout));
+    assert(layout == V2Layout(18, 2, 118, 374, 24));
+    auto duplicate = golden.dup;
+    duplicate[250 .. 266] = duplicate[122 .. 138];
+    assert(!inspectV2Framing(duplicate, layout));
+    auto reversed = golden.dup;
+    reversed[118 .. 246] = golden[246 .. 374];
+    reversed[246 .. 374] = golden[118 .. 246];
+    assert(!inspectV2Framing(reversed, layout));
+    auto trailing = golden.dup ~ cast(ubyte)0;
+    assert(!inspectV2Framing(trailing, layout));
+    auto badNamespace = golden.dup;
+    badNamespace[100] = 'O';
+    assert(!inspectV2Framing(badNamespace, layout));
+}
