@@ -7,12 +7,12 @@ import core.volatile : volatileStore;
 
 version (Windows)
 {
-    import core.sys.windows.windows : VirtualAlloc, VirtualFree, VirtualLock,
+    import core.sys.windows.windows : VirtualAlloc, VirtualFree, VirtualLock, VirtualUnlock,
         MEM_COMMIT, MEM_RESERVE, MEM_RELEASE, PAGE_READWRITE;
 }
 else version (Posix)
 {
-    import core.sys.posix.sys.mman : mmap, munmap, mlock, MAP_ANON,
+    import core.sys.posix.sys.mman : mmap, munmap, mlock, munlock, MAP_ANON,
         MAP_PRIVATE, MAP_FAILED, PROT_READ, PROT_WRITE;
     version (linux)
     {
@@ -113,11 +113,19 @@ struct ProtectedPages
         foreach (i; 0 .. length_)
             volatileStore(data_ + i, cast(ubyte)0);
 
-        // Releasing the isolated mapping also releases its page locks.
+        // Wipe before releasing the lock and mapping.
         version (Windows)
+        {
+            if (evidence_.locked)
+                VirtualUnlock(data_, length_);
             VirtualFree(data_, 0, MEM_RELEASE);
+        }
         else version (Posix)
+        {
+            if (evidence_.locked)
+                munlock(data_, length_);
             munmap(data_, length_);
+        }
         data_ = null;
         length_ = 0;
         evidence_ = ProtectionEvidence.init;
