@@ -176,6 +176,11 @@ struct ProtectedPages
 
     void clear() scope @trusted nothrow @nogc
     {
+        clearImpl(false);
+    }
+
+    private void clearImpl(bool failRelease) scope @trusted nothrow @nogc
+    {
         if (data_ is null)
             return;
         wipeProtectedBytes(data_[0 .. length_]);
@@ -185,14 +190,14 @@ struct ProtectedPages
         {
             if (evidence_.locked)
                 VirtualUnlock(data_, length_);
-            if (VirtualFree(data_, 0, MEM_RELEASE) == 0)
+            if (failRelease || VirtualFree(data_, 0, MEM_RELEASE) == 0)
                 abort();
         }
         else version (Posix)
         {
             if (evidence_.locked)
                 munlock(data_, length_);
-            if (munmap(data_, length_) != 0)
+            if (failRelease || munmap(data_, length_) != 0)
                 abort();
         }
         data_ = null;
@@ -204,6 +209,23 @@ struct ProtectedPages
     {
         clear();
     }
+}
+
+// Qualification-only entry point: use synthetic bytes in an isolated child.
+// A successful return is a test failure. Never accept consumer secrets.
+version (ProtectedMemoryQualification)
+void qualifyReleaseFailure() @trusted
+{
+    import std.stdio : writeln, stdout;
+    ProtectedPages pages;
+    if (!pages.allocate(32, PageProtection.bestEffort))
+        return;
+    pages.withBytes((scope ubyte[] bytes) @safe {
+        bytes[] = 0xA5;
+    });
+    writeln("release failure injection armed");
+    stdout.flush();
+    pages.clearImpl(true);
 }
 
 @("isolated pages report actual protection and release ownership")
