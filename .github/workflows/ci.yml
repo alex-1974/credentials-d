@@ -121,6 +121,44 @@ jobs:
         shell: bash
         run: dub build --build=ddox --compiler="$DC" --force
 
+      - name: Optimized protected-memory qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          dub run --root=qualification/protected-memory --build=release --compiler="$DC" --force
+          binary=qualification/protected-memory/protected-memory-qualification
+          (ulimit -l 0; "$binary" --no-lock)
+          objdump -d "$binary" > /tmp/protected-memory-disassembly.txt
+          grep -A 60 -m 1 '^[[:xdigit:]]\+ <.*wipeProtectedBytes.*>:' /tmp/protected-memory-disassembly.txt
+          echo "Review the volatile zero stores and loop bounds in the emitted disassembly."
+ 
+      - name: Protected memory release failure (isolated)
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.compiler }}" in
+            dmd-*) qualification_flag="-version=ProtectedMemoryQualification" ;;
+            ldc-*) qualification_flag="-d-version=ProtectedMemoryQualification" ;;
+            *) echo "Unsupported qualification compiler"; exit 1 ;;
+          esac
+          DFLAGS="$qualification_flag" dub build --root=qualification/protected-memory --build=release --compiler="$DC" --force
+          binary=qualification/protected-memory/protected-memory-qualification
+          python3 - "$binary" <<'PY'
+          import resource
+          import signal
+          import subprocess
+          import sys
+          resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+          result = subprocess.run([sys.argv[1], "--release-failure"], capture_output=True, text=True, timeout=15)
+          print(result.stdout)
+          print(result.stderr)
+          if "release failure injection armed" not in result.stdout:
+              raise SystemExit("positive control missing")
+          if result.returncode != -signal.SIGABRT:
+              raise SystemExit(f"expected SIGABRT, got {result.returncode}")
+          print("protected memory release fail-stop qualification PASS")
+          PY
+
       - name: Release build
         shell: bash
         run: dub build --build=release --compiler="$DC" --force

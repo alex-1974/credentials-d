@@ -3,6 +3,8 @@
  */
 module credentials.backend.fido2.protector;
 
+import credentials.backend.memory.protected_pages : ProtectedPages, PageProtection;
+
 import core.exception : onOutOfMemoryError;
 import core.stdc.stdlib : free, malloc;
 import core.volatile : volatileStore;
@@ -1455,25 +1457,19 @@ private CredentialStatus runWithNativePinBytes(
         if (value == 0)
             return CredentialStatus.invalidInput;
 
-    auto buffer = cast(char*)malloc(bytes.length + 1);
-    if (buffer is null)
-        onOutOfMemoryError();
+    ProtectedPages pages;
+    if (!pages.allocate(bytes.length + 1, PageProtection.bestEffort))
+        return CredentialStatus.storageFailure;
 
-    scope(exit)
+    scope(exit) pages.clear();
+    CredentialStatus status = CredentialStatus.storageFailure;
+    pages.withBytes((scope ubyte[] buffer) @trusted
     {
-        foreach (i; 0 .. bytes.length + 1)
-            volatileStore(
-                cast(ubyte*)buffer + i,
-                cast(ubyte)0
-            );
-        free(buffer);
-    }
-
-    foreach (i, value; bytes)
-        buffer[i] = cast(char)value;
-    buffer[bytes.length] = '\0';
-
-    return operation(buffer);
+        buffer[0 .. bytes.length] = bytes[];
+        buffer[bytes.length] = 0;
+        status = operation(cast(const(char)*)buffer.ptr);
+    });
+    return status;
 }
 
 private string copyCString(const(char)* value) @trusted

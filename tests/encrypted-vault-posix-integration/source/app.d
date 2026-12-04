@@ -27,6 +27,8 @@ import credentials.backend.vault.protector :
     VaultWrappingKeySource,
     protectorSaltBytes;
 import std.conv : to;
+import std.exception : enforce;
+import std.stdio : writeln;
 import std.file :
     copy,
     exists,
@@ -40,14 +42,14 @@ import std.string : toStringz;
 private CredentialNamespace nsOf(string text)
 {
     CredentialNamespace ns;
-    assert(CredentialNamespace.tryParse(text, ns));
+    enforce(CredentialNamespace.tryParse(text, ns));
     return ns;
 }
 
 private void makePrivateDirectory(string path)
 {
     mkdir(path);
-    assert(chmod(
+    enforce(chmod(
         toStringz(path),
         cast(uint) S_IRWXU
     ) == 0);
@@ -55,7 +57,7 @@ private void makePrivateDirectory(string path)
 
 private void makeOwnerOnly(string path)
 {
-    assert(chmod(
+    enforce(chmod(
         toStringz(path),
         cast(uint)(S_IRUSR | S_IWUSR)
     ) == 0);
@@ -88,84 +90,84 @@ void main()
         SecretBuffer(cast(const(ubyte)[]) "wrong test passphrase");
 
     EncryptedCredentialVault store;
-    assert(EncryptedCredentialVault.createNew(
+    enforce(EncryptedCredentialVault.createNew(
         vaultPath,
         ns,
         passphrase,
         store
     ) == CredentialStatus.ok);
-    assert(store !is null);
-    assert(!store.isLocked);
+    enforce(store !is null);
+    enforce(!store.isLocked);
 
     ubyte[] binary = [0x41, 0x00, 0x42, 0xff, 0x43];
     auto secret = SecretBuffer(binary);
 
     CredentialHandle handle;
-    assert(store.save(secret, handle) == CredentialStatus.ok);
-    assert(handle.valid);
+    enforce(store.save(secret, handle) == CredentialStatus.ok);
+    enforce(handle.valid);
 
     bool acquired;
-    assert(store.withSecret(
+    enforce(store.withSecret(
         handle,
         (scope const(ubyte)[] bytes) @safe
         {
-            assert(bytes == binary);
+            enforce(bytes == binary);
             acquired = true;
         }
     ) == CredentialStatus.ok);
-    assert(acquired);
+    enforce(acquired);
 
     // Explicit lock destroys the retained vault key.
     store.lock();
-    assert(store.isLocked);
+    enforce(store.isLocked);
 
     bool calledWhileLocked;
-    assert(store.withSecret(
+    enforce(store.withSecret(
         handle,
         (scope const(ubyte)[]) @safe
         {
             calledWhileLocked = true;
         }
     ) == CredentialStatus.locked);
-    assert(!calledWhileLocked);
+    enforce(!calledWhileLocked);
 
-    assert(store.unlock(wrongPassphrase) ==
+    enforce(store.unlock(wrongPassphrase) ==
         CredentialStatus.permissionDenied);
-    assert(store.isLocked);
+    enforce(store.isLocked);
 
-    assert(store.unlock(passphrase) == CredentialStatus.ok);
-    assert(!store.isLocked);
+    enforce(store.unlock(passphrase) == CredentialStatus.ok);
+    enforce(!store.isLocked);
 
     // Reopen through a new store object.
     EncryptedCredentialVault reopened;
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         vaultPath,
         ns,
         reopened
     ) == CredentialStatus.ok);
-    assert(reopened.isLocked);
-    assert(reopened.unlock(passphrase) == CredentialStatus.ok);
+    enforce(reopened.isLocked);
+    enforce(reopened.unlock(passphrase) == CredentialStatus.ok);
 
-    assert(reopened.withSecret(
+    enforce(reopened.withSecret(
         handle,
         (scope const(ubyte)[] bytes) @safe
         {
-            assert(bytes == binary);
+            enforce(bytes == binary);
         }
     ) == CredentialStatus.ok);
 
     auto replacement =
         SecretBuffer(cast(const(ubyte)[]) "replacement");
-    assert(reopened.update(
+    enforce(reopened.update(
         handle,
         replacement
     ) == CredentialStatus.ok);
 
-    assert(reopened.withSecret(
+    enforce(reopened.withSecret(
         handle,
         (scope const(ubyte)[] bytes) @safe
         {
-            assert(bytes ==
+            enforce(bytes ==
                 cast(const(ubyte)[]) "replacement");
         }
     ) == CredentialStatus.ok);
@@ -182,7 +184,7 @@ void main()
         (scope const ubyte[protectorSaltBytes] salt,
          scope SecretCallback visitor) @safe
         {
-            assert(salt.length == protectorSaltBytes);
+            enforce(salt.length == protectorSaltBytes);
             visitor(wrappingKeyA[]);
             return CredentialStatus.ok;
         };
@@ -191,7 +193,7 @@ void main()
         (scope const ubyte[protectorSaltBytes] salt,
          scope SecretCallback visitor) @safe
         {
-            assert(salt.length == protectorSaltBytes);
+            enforce(salt.length == protectorSaltBytes);
             visitor(wrappingKeyB[]);
             return CredentialStatus.ok;
         };
@@ -199,7 +201,7 @@ void main()
     VaultUnlockMethod envelopeA;
     VaultUnlockMethod envelopeB;
 
-    assert(createVaultUnlockMethodForStore(
+    enforce(createVaultUnlockMethodForStore(
         reopened,
         "test-protector",
         cast(const(ubyte)[]) "binding-a",
@@ -207,7 +209,7 @@ void main()
         envelopeA
     ) == CredentialStatus.ok);
 
-    assert(createVaultUnlockMethodForStore(
+    enforce(createVaultUnlockMethodForStore(
         reopened,
         "test-protector",
         cast(const(ubyte)[]) "binding-b",
@@ -217,32 +219,32 @@ void main()
 
     const serializedA = envelopeA.serialize();
     VaultUnlockMethod parsedA;
-    assert(VaultUnlockMethod.tryParse(
+    enforce(VaultUnlockMethod.tryParse(
         serializedA,
         parsedA
     ));
 
     reopened.lock();
-    assert(reopened.isLocked);
+    enforce(reopened.isLocked);
 
-    assert(unlockVaultWithEnvelope(
+    enforce(unlockVaultWithEnvelope(
         reopened,
         parsedA,
         sourceA
     ) == CredentialStatus.ok);
-    assert(!reopened.isLocked);
+    enforce(!reopened.isLocked);
 
-    assert(reopened.withSecret(
+    enforce(reopened.withSecret(
         handle,
         (scope const(ubyte)[] bytes) @safe
         {
-            assert(bytes ==
+            enforce(bytes ==
                 cast(const(ubyte)[]) "replacement");
         }
     ) == CredentialStatus.ok);
 
     reopened.lock();
-    assert(unlockVaultWithEnvelope(
+    enforce(unlockVaultWithEnvelope(
         reopened,
         envelopeB,
         sourceB
@@ -261,55 +263,55 @@ void main()
             return CredentialStatus.ok;
         };
 
-    assert(unlockVaultWithEnvelope(
+    enforce(unlockVaultWithEnvelope(
         reopened,
         envelopeA,
         wrongSource
     ) == CredentialStatus.permissionDenied);
-    assert(reopened.isLocked);
+    enforce(reopened.isLocked);
 
     // Protector binding bytes are authenticated associated data.
     auto tamperedEnvelopeBytes = serializedA.dup;
     tamperedEnvelopeBytes[$ - 1] ^= 0x01;
 
     VaultUnlockMethod tamperedEnvelope;
-    assert(VaultUnlockMethod.tryParse(
+    enforce(VaultUnlockMethod.tryParse(
         tamperedEnvelopeBytes,
         tamperedEnvelope
     ));
 
-    assert(unlockVaultWithEnvelope(
+    enforce(unlockVaultWithEnvelope(
         reopened,
         tamperedEnvelope,
         sourceA
     ) == CredentialStatus.permissionDenied);
-    assert(reopened.isLocked);
+    enforce(reopened.isLocked);
 
     // Existing passphrase recovery remains available after hardware-wrapper
     // failures.
-    assert(reopened.unlock(passphrase) ==
+    enforce(reopened.unlock(passphrase) ==
         CredentialStatus.ok);
 
     // Wrong namespace is rejected without password work.
     EncryptedCredentialVault wrongNamespace;
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         vaultPath,
         otherNs,
         wrongNamespace
     ) == CredentialStatus.invalidInput);
-    assert(wrongNamespace is null);
+    enforce(wrongNamespace is null);
 
     // A vault handle is bound to the specific non-secret vault id.
     const secondPath = buildPath(root, "second.vault");
     EncryptedCredentialVault second;
-    assert(EncryptedCredentialVault.createNew(
+    enforce(EncryptedCredentialVault.createNew(
         secondPath,
         ns,
         passphrase,
         second
     ) == CredentialStatus.ok);
 
-    assert(second.withSecret(
+    enforce(second.withSecret(
         handle,
         (scope const(ubyte)[]) @safe {}
     ) == CredentialStatus.invalidInput);
@@ -320,32 +322,32 @@ void main()
     makeOwnerOnly(vaultPath);
 
     bool calledAfterSwap;
-    assert(reopened.withSecret(
+    enforce(reopened.withSecret(
         handle,
         (scope const(ubyte)[]) @safe
         {
             calledAfterSwap = true;
         }
     ) == CredentialStatus.locked);
-    assert(!calledAfterSwap);
-    assert(reopened.isLocked);
+    enforce(!calledAfterSwap);
+    enforce(reopened.isLocked);
 
     // Use second.vault for the remaining file-state tests.
     second.lock();
 
     // Too-open vault permissions fail closed.
-    assert(chmod(
+    enforce(chmod(
         toStringz(secondPath),
         cast(uint)(S_IRUSR | S_IWUSR | 0x20 | 0x04)
     ) == 0);
 
     EncryptedCredentialVault insecureMode;
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         secondPath,
         ns,
         insecureMode
     ) == CredentialStatus.permissionDenied);
-    assert(insecureMode is null);
+    enforce(insecureMode is null);
     makeOwnerOnly(secondPath);
 
     // Final-component symlink is never followed.
@@ -354,35 +356,35 @@ void main()
     makeOwnerOnly(target);
 
     const linkedVault = buildPath(root, "linked.vault");
-    assert(symlink(
+    enforce(symlink(
         toStringz(target),
         toStringz(linkedVault)
     ) == 0);
 
     EncryptedCredentialVault linked;
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         linkedVault,
         ns,
         linked
     ) == CredentialStatus.permissionDenied);
-    assert(linked is null);
+    enforce(linked is null);
 
     // A malicious/pre-existing lock symlink is also rejected.
     const blockedPath = buildPath(root, "blocked.vault");
     const blockedLock = blockedPath ~ ".lock";
-    assert(symlink(
+    enforce(symlink(
         toStringz(target),
         toStringz(blockedLock)
     ) == 0);
 
     EncryptedCredentialVault blocked;
-    assert(EncryptedCredentialVault.createNew(
+    enforce(EncryptedCredentialVault.createNew(
         blockedPath,
         ns,
         passphrase,
         blocked
     ) == CredentialStatus.permissionDenied);
-    assert(blocked is null);
+    enforce(blocked is null);
 
     // Oversized encrypted files are rejected before content allocation/parsing.
     const oversizedPath = buildPath(root, "oversized.vault");
@@ -391,12 +393,12 @@ void main()
     makeOwnerOnly(oversizedPath);
 
     EncryptedCredentialVault oversizedStore;
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         oversizedPath,
         ns,
         oversizedStore
     ) == CredentialStatus.corruptedData);
-    assert(oversizedStore is null);
+    enforce(oversizedStore is null);
 
     // Independently opened store instances must serialize through the stable
     // sidecar flock. Both writes must survive; otherwise this would expose a
@@ -404,7 +406,7 @@ void main()
     const concurrentPath = buildPath(root, "concurrent.vault");
 
     EncryptedCredentialVault concurrentSeed;
-    assert(EncryptedCredentialVault.createNew(
+    enforce(EncryptedCredentialVault.createNew(
         concurrentPath,
         ns,
         passphrase,
@@ -414,18 +416,18 @@ void main()
 
     EncryptedCredentialVault writerA;
     EncryptedCredentialVault writerB;
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         concurrentPath,
         ns,
         writerA
     ) == CredentialStatus.ok);
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         concurrentPath,
         ns,
         writerB
     ) == CredentialStatus.ok);
-    assert(writerA.unlock(passphrase) == CredentialStatus.ok);
-    assert(writerB.unlock(passphrase) == CredentialStatus.ok);
+    enforce(writerA.unlock(passphrase) == CredentialStatus.ok);
+    enforce(writerB.unlock(passphrase) == CredentialStatus.ok);
 
     CredentialHandle concurrentHandleA;
     CredentialHandle concurrentHandleB;
@@ -451,35 +453,35 @@ void main()
     threadA.join();
     threadB.join();
 
-    assert(concurrentStatusA == CredentialStatus.ok);
-    assert(concurrentStatusB == CredentialStatus.ok);
-    assert(concurrentHandleA.valid);
-    assert(concurrentHandleB.valid);
+    enforce(concurrentStatusA == CredentialStatus.ok);
+    enforce(concurrentStatusB == CredentialStatus.ok);
+    enforce(concurrentHandleA.valid);
+    enforce(concurrentHandleB.valid);
 
     writerA.lock();
     writerB.lock();
 
     EncryptedCredentialVault concurrentCheck;
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         concurrentPath,
         ns,
         concurrentCheck
     ) == CredentialStatus.ok);
-    assert(concurrentCheck.unlock(passphrase) == CredentialStatus.ok);
+    enforce(concurrentCheck.unlock(passphrase) == CredentialStatus.ok);
 
-    assert(concurrentCheck.withSecret(
+    enforce(concurrentCheck.withSecret(
         concurrentHandleA,
         (scope const(ubyte)[] bytes) @safe
         {
-            assert(bytes == cast(const(ubyte)[]) "concurrent-a");
+            enforce(bytes == cast(const(ubyte)[]) "concurrent-a");
         }
     ) == CredentialStatus.ok);
 
-    assert(concurrentCheck.withSecret(
+    enforce(concurrentCheck.withSecret(
         concurrentHandleB,
         (scope const(ubyte)[] bytes) @safe
         {
-            assert(bytes == cast(const(ubyte)[]) "concurrent-b");
+            enforce(bytes == cast(const(ubyte)[]) "concurrent-b");
         }
     ) == CredentialStatus.ok);
 
@@ -493,18 +495,18 @@ void main()
     makeOwnerOnly(residuePath);
 
     EncryptedCredentialVault residueCheck;
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         concurrentPath,
         ns,
         residueCheck
     ) == CredentialStatus.ok);
-    assert(residueCheck.unlock(passphrase) == CredentialStatus.ok);
+    enforce(residueCheck.unlock(passphrase) == CredentialStatus.ok);
 
-    assert(residueCheck.withSecret(
+    enforce(residueCheck.withSecret(
         concurrentHandleA,
         (scope const(ubyte)[] bytes) @safe
         {
-            assert(bytes == cast(const(ubyte)[]) "concurrent-a");
+            enforce(bytes == cast(const(ubyte)[]) "concurrent-a");
         }
     ) == CredentialStatus.ok);
 
@@ -513,33 +515,42 @@ void main()
 
     // Logical delete survives reopen.
     EncryptedCredentialVault finalStore;
-    assert(EncryptedCredentialVault.openExisting(
+    enforce(EncryptedCredentialVault.openExisting(
         secondPath,
         ns,
         finalStore
     ) == CredentialStatus.ok);
-    assert(finalStore.unlock(passphrase) == CredentialStatus.ok);
+    enforce(finalStore.unlock(passphrase) == CredentialStatus.ok);
 
     auto finalSecret =
         SecretBuffer(cast(const(ubyte)[]) "delete-me");
     CredentialHandle finalHandle;
-    assert(finalStore.save(
+    enforce(finalStore.save(
         finalSecret,
         finalHandle
     ) == CredentialStatus.ok);
 
-    assert(finalStore.remove(finalHandle) ==
+    enforce(finalStore.remove(finalHandle) ==
         CredentialStatus.ok);
 
     bool calledAfterDelete;
-    assert(finalStore.withSecret(
+    enforce(finalStore.withSecret(
         finalHandle,
         (scope const(ubyte)[]) @safe
         {
             calledAfterDelete = true;
         }
     ) == CredentialStatus.notFound);
-    assert(!calledAfterDelete);
+    enforce(!calledAfterDelete);
 
     finalStore.lock();
+    EncryptedCredentialVault afterDelete;
+    enforce(EncryptedCredentialVault.openExisting(secondPath, ns, afterDelete) == CredentialStatus.ok);
+    enforce(afterDelete.unlock(passphrase) == CredentialStatus.ok);
+    enforce(afterDelete.withSecret(finalHandle, (scope const(ubyte)[]) @safe {
+        calledAfterDelete = true;
+    }) == CredentialStatus.notFound);
+    enforce(!calledAfterDelete);
+    afterDelete.lock();
+    writeln("POSIX vault integration PASS (CRUD, reopen, protectors, concurrency)");
 }

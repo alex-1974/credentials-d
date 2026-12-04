@@ -102,6 +102,25 @@ jobs:
           (cd "$work" && sha256sum -c "$fixtures/SHA256SUMS")
           dub run --root=tests/legacy-vault-fixture --compiler="$DC" --force -- verify "$work"
 
+      - name: Release and debug vault interoperability
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          fixtures="$PWD/tests/legacy-vault-fixture/fixtures"
+          mkdir "$work/frozen" "$work/debug" "$work/release"
+          for name in legacy.vault legacy.envelope legacy.handle; do
+            base64 -d "$fixtures/$name.b64" > "$work/frozen/$name"
+          done
+          (cd "$work/frozen" && sha256sum -c "$fixtures/SHA256SUMS")
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=debug --force -- generate "$work/debug"
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=release --force -- verify "$work/frozen"
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=release --force -- verify "$work/debug"
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=release --force -- generate "$work/release"
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=debug --force -- verify "$work/release"
+
       - name: KDF qualification benchmark smoke
         shell: bash
         run: |
@@ -128,6 +147,16 @@ jobs:
             --root=tests/encrypted-vault-posix-integration \
             --compiler="$DC" \
             --force
+
+      - name: POSIX encrypted-vault integration in release
+        shell: bash
+        run: |
+          dub run --root=tests/encrypted-vault-posix-integration --build=release --compiler="$DC" --force
+
+      - name: Inventory assertion call sites for review
+        shell: bash
+        run: |
+          git grep -n -E '\bassert[[:space:]]*\(' -- 'source/**/*.d' 'backends/**/*.d' || test "$?" -eq 1
 
       - name: Encrypted-vault consumer example
         shell: bash
