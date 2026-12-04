@@ -3,6 +3,10 @@
 **Status:** Proposed for Issue #1  
 **Date:** 2026-10-30
 
+The [cryptographic inventory and evolving threat model](CRYPTOGRAPHIC_INVENTORY.md)
+extends this contract with AI-assisted attack and quantum-migration scenarios.
+Its proposed invariants require review before admission into the security contract.
+
 ## 1. Purpose
 
 `credentials-d` stores and retrieves small, high-value application
