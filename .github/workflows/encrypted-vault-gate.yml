@@ -49,6 +49,13 @@ jobs:
           dub --version
           pkg-config --modversion libsodium
 
+      - name: Independent v2 reference vectors
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/vault-v2-vectors/generate.py | diff -u tests/vault-v2-vectors/framing.hex -
+          python3 tests/vault-v2-vectors/generate.py --authenticated
+
       - name: Encrypted-vault subpackage tests
         shell: bash
         run: |
