@@ -102,6 +102,17 @@ jobs:
           (cd "$work" && sha256sum -c "$fixtures/SHA256SUMS")
           dub run --root=tests/legacy-vault-fixture --compiler="$DC" --force -- verify "$work"
 
+      - name: KDF qualification benchmark smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          uname -a
+          lscpu
+          free -m
+          dub run --root=qualification/vault-kdf-benchmark --compiler="$DC" --force -- "$work/benchmark.vault" 1
+
       - name: Vault header fuzz target builds
         shell: bash
         run: |
