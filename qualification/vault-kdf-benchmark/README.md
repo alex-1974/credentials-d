@@ -1,0 +1,17 @@
+# Vault KDF benchmark
+
+Linux, synthetic data only. Install a supported D compiler, DUB and libsodium development package. Use a fresh private directory and record compiler, native package, CPU, OS, memory and cgroup limits.
+
+```sh
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+uname -a
+lscpu
+free -m
+pkg-config --modversion libsodium
+/usr/bin/time -v dub run --root=qualification/vault-kdf-benchmark --build=release -- "$work/benchmark.vault" 10
+```
+
+The tool requires a nonexistent vault path. It emits native Argon2id timings for six candidate profiles and end-to-end unlock timings for the existing 64 MiB/3 profile. One warmup per profile is omitted. No automatic parameter reduction; failed native calls or unlocks terminate the run. The tool leaves a synthetic encrypted vault in the supplied directory; remove that directory after recording results. The fixed zero salt and public password are for this benchmark only.
+
+CI runs a one-sample smoke, not representative performance qualification. Run serially on representative low-end and desktop systems; report raw timings, median/tail, native package provenance, memory pressure and peak RSS. The time wrapper includes compilation and is not isolated per-profile RSS; use a separately built executable and isolated measurement when quantifying runtime memory. No stronger write default is authorized by this harness.
