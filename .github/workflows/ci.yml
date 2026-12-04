@@ -136,7 +136,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          DFLAGS="-version=ProtectedMemoryQualification" dub build --root=qualification/protected-memory --build=release --compiler="$DC" --force
+          case "${{ matrix.compiler }}" in
+            dmd-*) qualification_flag="-version=ProtectedMemoryQualification" ;;
+            ldc-*) qualification_flag="-d-version=ProtectedMemoryQualification" ;;
+            *) echo "Unsupported qualification compiler"; exit 1 ;;
+          esac
+          DFLAGS="$qualification_flag" dub build --root=qualification/protected-memory --build=release --compiler="$DC" --force
           binary=qualification/protected-memory/protected-memory-qualification
           python3 - "$binary" <<'PY'
           import resource
