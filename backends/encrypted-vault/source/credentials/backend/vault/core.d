@@ -1057,7 +1057,8 @@ VaultCoreStatus unlockVaultSessionWithKey(
     if (status != VaultCoreStatus.ok)
         return status;
 
-    session.set(vaultKey, header.vaultId);
+    if (!session.set(vaultKey, header.vaultId))
+        return VaultCoreStatus.backendFailure;
     return VaultCoreStatus.ok;
 }
 
@@ -1108,7 +1109,8 @@ VaultCoreStatus unlockVaultSession(
     if (status != VaultCoreStatus.ok)
         return status;
 
-    session.set(vaultKey[], header.vaultId);
+    if (!session.set(vaultKey[], header.vaultId))
+        return VaultCoreStatus.backendFailure;
     return VaultCoreStatus.ok;
 }
 
