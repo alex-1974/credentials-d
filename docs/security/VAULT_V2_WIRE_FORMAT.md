@@ -92,12 +92,10 @@ No trusted freshness or rollback protection is implied by revision/generation.
 ## Payload codec 1
 
 Reuse PLD1: ASCII PLD1, u32 record count (0–4096), then count records in
-existing logical order: 16-byte record ID, u32 secret length (1–65536),
+existing logical order: 16-byte record ID, u32 secret length (0–65536),
 secret bytes. Reject duplicate record IDs, invalid lengths and trailing
 bytes. Preserve ordering, record IDs and binary values on migration.
-Confirm exact legacy record acceptance against the current parser before
-implementation; any discrepancy requires explicit review rather than silently
-changing migration compatibility.
+The legacy parsePayload implementation accepts zero-length records and all-zero record IDs; preserve this structural acceptance for codec 1. New record creation policy is separate.
 
 ## Qualification
 
