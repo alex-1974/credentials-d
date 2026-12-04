@@ -16,7 +16,16 @@ else version (Posix)
         MAP_PRIVATE, MAP_FAILED, PROT_READ, PROT_WRITE;
     version (linux)
     {
-        import core.sys.posix.sys.mman : madvise, MADV_DONTDUMP;
+        // Linux UAPI asm-generic/mman-common.h; not exposed by the
+        // baseline druntime. Restrict this binding to qualified architectures.
+        version (X86_64) version = LinuxDumpAdvice;
+        else version (X86) version = LinuxDumpAdvice;
+        else version (AArch64) version = LinuxDumpAdvice;
+        version (LinuxDumpAdvice)
+        {
+            private extern(C) int madvise(void*, size_t, int) nothrow @nogc;
+            private enum int MADV_DONTDUMP = 16;
+        }
     }
 }
 
@@ -82,7 +91,7 @@ struct ProtectedPages
             data_ = cast(ubyte*) p;
             length_ = length;
             evidence_.locked = mlock(data_, length) == 0;
-            version (linux)
+            version (LinuxDumpAdvice)
                 evidence_.dumpExcluded = madvise(data_, length, MADV_DONTDUMP) == 0;
         }
         else
