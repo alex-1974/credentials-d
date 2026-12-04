@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Independent framing reference using Python struct, not D codec code.
-Only synthetic bytes; ciphertext fields are placeholders, not AEAD vectors.
+Default mode emits structural placeholders; --authenticated emits real AEAD vectors.
 """
 import struct
-import pathlib
 import ctypes as C
 import ctypes.util
 import sys
@@ -56,7 +55,7 @@ def authenticated():
             raise RuntimeError("Argon2id failed")
         frame[pos+80:pos+128] = seal(key, aad, desc[40:64], kek.raw)
         vectors[f"wrap-aad-{i}"] = bytes(aad)
-    plaintext = b"PLD1" + struct.pack("<I", 1) + bytes(range(16)) + struct.pack("<I", 4) + b"A\\x00\\xffB"
+    plaintext = b"PLD1" + struct.pack("<I", 1) + bytes(range(16)) + struct.pack("<I", 4) + bytes([0x41, 0, 0xff, 0x42])
     struct.pack_into("<Q", frame, 24, len(plaintext)+16)
     prefix = bytes(frame[:374])
     aad = b"credentials-d:payload:v2" + prefix
