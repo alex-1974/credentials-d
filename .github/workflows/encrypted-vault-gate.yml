@@ -102,6 +102,25 @@ jobs:
           (cd "$work" && sha256sum -c "$fixtures/SHA256SUMS")
           dub run --root=tests/legacy-vault-fixture --compiler="$DC" --force -- verify "$work"
 
+      - name: Release and debug vault interoperability
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          fixtures="$PWD/tests/legacy-vault-fixture/fixtures"
+          mkdir "$work/frozen" "$work/debug" "$work/release"
+          for name in legacy.vault legacy.envelope legacy.handle; do
+            base64 -d "$fixtures/$name.b64" > "$work/frozen/$name"
+          done
+          (cd "$work/frozen" && sha256sum -c "$fixtures/SHA256SUMS")
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=debug --force -- generate "$work/debug"
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=release --force -- verify "$work/frozen"
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=release --force -- verify "$work/debug"
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=release --force -- generate "$work/release"
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --build=debug --force -- verify "$work/release"
+
       - name: KDF qualification benchmark smoke
         shell: bash
         run: |
