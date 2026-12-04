@@ -1,0 +1,4 @@
+name "vault-kdf-benchmark"
+targetType "executable"
+dependency "credentials-d:encrypted-vault" path="../.."
+libs "sodium"
