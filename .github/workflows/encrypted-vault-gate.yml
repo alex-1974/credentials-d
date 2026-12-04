@@ -87,6 +87,19 @@ jobs:
           done
           dub run --root=tests/legacy-vault-fixture --compiler="$DC" --force -- verify "$work/fixture"
 
+      - name: Frozen v1 fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          fixtures="$PWD/tests/legacy-vault-fixture/fixtures"
+          for name in legacy.vault legacy.envelope legacy.handle; do
+            base64 -d "$fixtures/$name.b64" > "$work/$name"
+          done
+          (cd "$work" && sha256sum -c "$fixtures/SHA256SUMS")
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --force -- verify "$work"
+
       - name: Vault header fuzz target builds
         shell: bash
         run: |
