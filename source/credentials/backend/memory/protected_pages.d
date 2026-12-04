@@ -265,3 +265,33 @@ unittest
                 == (locked && dumpExcluded));
         }
 }
+
+@("protected replacement is transactional and read access is scoped")
+unittest
+{
+    version (Windows) enum supported = true;
+    else version (Posix) enum supported = true;
+    else enum supported = false;
+    static if (supported)
+    {
+        ProtectedPages pages;
+        const ubyte[3] first = [1, 0, 255];
+        const ubyte[4] second = [4, 3, 2, 1];
+        assert(pages.replace(first[], PageProtection.bestEffort));
+        const oldEvidence = pages.evidence;
+        assert(!pages.replace(null, PageProtection.bestEffort));
+        assert(pages.evidence == oldEvidence);
+        pages.withReadBytes((scope const(ubyte)[] bytes) @safe {
+            assert(bytes == first[]);
+        });
+        assert(pages.replace(second[], PageProtection.bestEffort));
+        pages.withReadBytes((scope const(ubyte)[] bytes) @safe {
+            assert(bytes == second[]);
+        });
+        pages.clear();
+        assert(pages.empty);
+        pages.withReadBytes((scope const(ubyte)[] bytes) @safe {
+            assert(bytes.length == 0);
+        });
+    }
+}
