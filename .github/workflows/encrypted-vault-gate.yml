@@ -54,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/vault-v2-vectors/generate.py | diff -u tests/vault-v2-vectors/framing.hex -
-          python3 tests/vault-v2-vectors/generate.py --authenticated
+          python3 tests/vault-v2-vectors/generate.py --authenticated | diff -u tests/vault-v2-vectors/authenticated.txt -
 
       - name: Encrypted-vault subpackage tests
         shell: bash
