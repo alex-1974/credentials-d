@@ -11,6 +11,7 @@ import credentials.backend.vault.sodium :
     vaultKeyBytes,
     xNonceBytes,
     zeroFixed;
+import credentials.backend.vault.suites : legacyEnvelopeVersion;
 import credentials.namespace : CredentialNamespace;
 import credentials.random : secureRandomBytes;
 import credentials.store :
@@ -34,7 +35,7 @@ alias VaultWrappingKeySource = CredentialStatus delegate(
 
 private enum ubyte[8] envelopeMagic =
     ['C','R','E','D','K','E','Y','1'];
-private enum ushort envelopeVersion = 1;
+private enum ushort envelopeVersion = legacyEnvelopeVersion;
 private enum size_t wrappedVaultKeyBytes =
     vaultKeyBytes + aeadTagBytes;
 private enum size_t fixedEnvelopeBytes =

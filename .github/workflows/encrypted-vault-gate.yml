@@ -66,6 +66,42 @@ jobs:
               --compiler="$DC" \
               --force
 
+      - name: Released v1 writer / current reader compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          git archive v0.1.0 >/dev/null 2>&1 || git fetch --no-tags origin refs/tags/v0.1.0:refs/tags/v0.1.0
+          test "$(git rev-parse v0.1.0^{commit})" = d3774170d0e2ac955afd22abcf02136eb6931b1f
+          mkdir -p "$work/reference" "$work/fixture"
+          git archive v0.1.0 | tar -x -C "$work/reference"
+          mkdir -p "$work/reference/tests"
+          cp -r tests/legacy-vault-fixture "$work/reference/tests/"
+          dub run --root="$work/reference/tests/legacy-vault-fixture" --compiler="$DC" --force -- generate "$work/fixture"
+          sha256sum "$work/fixture/legacy.vault" "$work/fixture/legacy.envelope" "$work/fixture/legacy.handle"
+          for name in legacy.vault legacy.envelope legacy.handle; do
+            printf 'FIXTURE %s ' "$name"
+            base64 -w0 "$work/fixture/$name"
+            printf '\n'
+          done
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --force -- verify "$work/fixture"
+
+      - name: Frozen v1 fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          umask 077
+          fixtures="$PWD/tests/legacy-vault-fixture/fixtures"
+          for name in legacy.vault legacy.envelope legacy.handle; do
+            base64 -d "$fixtures/$name.b64" > "$work/$name"
+          done
+          chmod 600 "$work/legacy.vault"
+          (cd "$work" && sha256sum -c "$fixtures/SHA256SUMS")
+          dub run --root=tests/legacy-vault-fixture --compiler="$DC" --force -- verify "$work"
+
       - name: Vault header fuzz target builds
         shell: bash
         run: |

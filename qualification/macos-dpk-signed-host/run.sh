@@ -179,7 +179,7 @@ fi
   echo "git_commit=$(git -C "$ROOT" rev-parse HEAD)"
   echo "bundle_id=$BUNDLE_ID"
   echo "compiler_command=$COMPILER"
-  "$COMPILER" --version | head -n 1
+  "$COMPILER" --version | sed -n '1p'
   dub --version
   sw_vers
 

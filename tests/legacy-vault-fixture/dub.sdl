@@ -1,0 +1,3 @@
+name "legacy-vault-fixture"
+targetType "executable"
+dependency "credentials-d:encrypted-vault" path="../.."
