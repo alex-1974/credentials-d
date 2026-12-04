@@ -127,6 +127,7 @@ jobs:
           set -euo pipefail
           dub run --root=qualification/protected-memory --build=release --compiler="$DC" --force
           binary=qualification/protected-memory/protected-memory-qualification
+          (ulimit -l 0; "$binary" --no-lock)
           objdump -d "$binary" > /tmp/protected-memory-disassembly.txt
           grep -A 60 -m 1 '^[[:xdigit:]]\+ <.*wipeProtectedBytes.*>:' /tmp/protected-memory-disassembly.txt
           echo "Review the volatile zero stores and loop bounds in the emitted disassembly."
