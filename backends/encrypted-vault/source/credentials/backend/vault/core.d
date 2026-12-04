@@ -6,6 +6,7 @@
 module credentials.backend.vault.core;
 
 import credentials.backend.vault.sodium;
+import credentials.backend.vault.suites : legacyVaultVersion, argon2id13Id, acceptsLegacyVault;
 import credentials.backend.vault.session : VaultSession;
 import credentials.namespace : CredentialNamespace;
 import credentials.secret : SecretBuffer;
@@ -25,8 +26,8 @@ enum VaultCoreStatus
 }
 
 private:
-enum ushort formatVersion = 1;
-enum ushort kdfArgon2id = 1;
+enum ushort formatVersion = legacyVaultVersion;
+enum ushort kdfArgon2id = argon2id13Id;
 enum uint defaultOps = 3;
 enum ulong defaultMemBytes = 64UL * 1024 * 1024;
 enum uint minOps = 1;
@@ -375,8 +376,7 @@ VaultCoreStatus parseHeader(
         !r.readU64(header.memBytes))
         return VaultCoreStatus.corruptData;
 
-    if (version_ != formatVersion ||
-        kdf != kdfArgon2id ||
+    if (!acceptsLegacyVault(version_, kdf) ||
         reserved != 0)
         return VaultCoreStatus.corruptData;
 
