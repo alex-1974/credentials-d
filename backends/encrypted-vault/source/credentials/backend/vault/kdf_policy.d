@@ -131,3 +131,83 @@ unittest
     assert(gate.tryAcquire(full));
     gate.release(full);
 }
+
+@("concurrent admission never exceeds memory or slot limits")
+unittest
+{
+    import core.thread : Thread;
+    import core.sync.mutex : Mutex;
+    import core.atomic : atomicOp, atomicStore;
+    import core.time : dur;
+
+    KdfAdmission gate;
+    auto monitor = new Mutex;
+    size_t active;
+    ulong requested;
+    size_t accepted;
+    size_t rejected;
+    shared uint ready;
+    shared bool start;
+    Thread[] workers;
+
+    void exercise(KdfProfile p)
+    {
+        atomicOp!"+="(ready, 1);
+        while (!atomicLoad(start))
+            Thread.yield();
+
+        foreach (iteration; 0 .. 256)
+        {
+            if (!gate.tryAcquire(p))
+            {
+                synchronized (monitor) { ++rejected; }
+                Thread.yield();
+                continue;
+            }
+
+            scope(exit) gate.release(p);
+            synchronized (monitor)
+            {
+                ++active;
+                requested += p.memory;
+                ++accepted;
+                assert(active <= processKdfSlots);
+                assert(requested <= processKdfBudget);
+            }
+
+            Thread.yield();
+
+            synchronized (monitor)
+            {
+                --active;
+                requested -= p.memory;
+            }
+        }
+    }
+
+    foreach (i; 0 .. 8)
+    {
+        auto profile = KdfProfile(3, (i % 3 == 0 ? 512 :
+            i % 3 == 1 ? 256 : 64) * MiB);
+        // Bind a distinct immutable value to each worker.
+        Thread makeWorker(KdfProfile p)
+        {
+            return new Thread(() { exercise(p); });
+        }
+        workers ~= makeWorker(profile);
+    }
+    foreach (worker; workers)
+        worker.start();
+    while (atomicLoad(ready) != workers.length)
+        Thread.yield();
+    atomicStore(start, true);
+    foreach (worker; workers)
+        worker.join();
+
+    assert(active == 0 && requested == 0);
+    assert(accepted > 0);
+    assert(accepted + rejected == workers.length * 256);
+    // Verify that all permits have been returned.
+    assert(gate.tryAcquire(KdfProfile(3, 512 * MiB)));
+    gate.release(KdfProfile(3, 512 * MiB));
+}
