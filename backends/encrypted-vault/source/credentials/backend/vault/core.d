@@ -1498,7 +1498,7 @@ struct LegacyRecoveryPlan
         return LegacyRecoveryPlan(LegacyInventoryState.reviewed, null);
     }
 
-    bool permitsPasswordOnlyTarget() const @safe
+    bool permitsPasswordOnlyTarget() const scope @safe
     {
         if (inventory != LegacyInventoryState.reviewed || methods.length > 64)
             return false;
