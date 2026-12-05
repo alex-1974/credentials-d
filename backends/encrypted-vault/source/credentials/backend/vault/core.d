@@ -1022,6 +1022,247 @@ VaultCoreStatus openPayload(
 
 package(credentials.backend.vault):
 
+// Candidate v2 verification only. Do not populate a v1 VaultSession:
+// generation-aware retained sessions are a separate migration prerequisite.
+// Caller must keep the image immutable for the duration of this operation.
+VaultCoreStatus verifyV2Password(
+    scope const(ubyte)[] image,
+    CredentialNamespace ns,
+    scope const ubyte[16] methodId,
+    scope ref const SecretBuffer passphrase,
+    scope SecretCallback visitor
+) @trusted
+{
+    import credentials.backend.vault.v2_framing :
+        V2Layout, inspectV2Framing, v2PasswordEntryBytes;
+    import credentials.backend.vault.v2_encoding :
+        buildV2WrapAAD, buildV2PayloadAAD;
+    if (!ns.valid || passphrase.empty || visitor is null)
+        return VaultCoreStatus.invalidInput;
+    V2Layout layout;
+    if (!inspectV2Framing(image, layout))
+        return VaultCoreStatus.corruptData;
+    if (image[100 .. layout.manifestOffset] != cast(const(ubyte)[])ns.serialize())
+        return VaultCoreStatus.invalidInput;
+    size_t index = layout.methodCount;
+    foreach (i; 0 .. layout.methodCount)
+    {
+        const pos = layout.manifestOffset + i * v2PasswordEntryBytes;
+        if (image[pos + 4 .. pos + 20] == methodId[])
+        {
+            index = i;
+            break;
+        }
+    }
+    if (index == layout.methodCount)
+        return VaultCoreStatus.permissionDenied;
+    if (!sodiumReady())
+        return VaultCoreStatus.unavailable;
+    const pos = layout.manifestOffset + index * v2PasswordEntryBytes;
+    const entry = image[pos .. pos + v2PasswordEntryBytes];
+    uint ops;
+    ulong memory;
+    foreach (i; 0 .. 4) ops |= cast(uint)entry[28 + i] << (8 * i);
+    foreach (i; 0 .. 8) memory |= cast(ulong)entry[32 + i] << (8 * i);
+    ubyte[pwhashSaltBytes] salt;
+    salt[] = entry[64 .. 80];
+    ubyte[] wrapAAD, payloadAAD;
+    if (!buildV2WrapAAD(image, index, wrapAAD) ||
+        !buildV2PayloadAAD(image, payloadAAD))
+        return VaultCoreStatus.corruptData;
+    ubyte[vaultKeyBytes] kek, key;
+    scope(exit)
+    {
+        zeroFixed(kek);
+        zeroFixed(key);
+    }
+    if (!deriveKek(passphrase, salt, ops, memory, kek))
+        return VaultCoreStatus.backendFailure;
+    ulong actual;
+    if (crypto_aead_xchacha20poly1305_ietf_decrypt(
+        key.ptr, &actual, null, entry[80 .. 128].ptr, 48,
+        wrapAAD.ptr, wrapAAD.length, entry[40 .. 64].ptr, kek.ptr) != 0 ||
+        actual != key.length)
+        return VaultCoreStatus.permissionDenied;
+    zeroFixed(kek);
+    auto plaintext = new ubyte[layout.payloadLength - aeadTagBytes];
+    scope(exit) zero(plaintext);
+    actual = 0;
+    if (crypto_aead_xchacha20poly1305_ietf_decrypt(
+        plaintext.ptr, &actual, null, image[layout.payloadOffset .. $].ptr,
+        layout.payloadLength, payloadAAD.ptr, payloadAAD.length,
+        image[72 .. 96].ptr, key.ptr) != 0 || actual != plaintext.length)
+        return VaultCoreStatus.corruptData;
+    zeroFixed(key);
+    RecordView[] records;
+    const status = parsePayload(plaintext, records);
+    if (status != VaultCoreStatus.ok)
+        return status;
+    // Internal scoped access to validated PLD1 bytes, not a consumer API.
+    visitor(plaintext);
+    return VaultCoreStatus.ok;
+}
+
+// Internal candidate writer for one password method. No persistence or
+// consumer admission. Source plaintext must remain stable during the call.
+VaultCoreStatus createV2PasswordImage(
+    CredentialNamespace ns,
+    scope const ubyte[16] vaultId,
+    scope ref const SecretBuffer passphrase,
+    scope const(ubyte)[] plaintext,
+    out ubyte[] image
+) @trusted
+{
+    import credentials.backend.vault.v2_encoding :
+        V2Identity, V2PasswordMethod, encodeV2Image,
+        buildV2WrapAAD, buildV2PayloadAAD;
+    image = null;
+    if (!ns.valid || passphrase.empty)
+        return VaultCoreStatus.invalidInput;
+    bool nonzeroId;
+    foreach (b; vaultId) if (b != 0) nonzeroId = true;
+    if (!nonzeroId) return VaultCoreStatus.invalidInput;
+    if (plaintext.length > maxPayloadBytes)
+        return VaultCoreStatus.tooLarge;
+    RecordView[] records;
+    auto status = parsePayload(plaintext, records);
+    if (status != VaultCoreStatus.ok) return status;
+    if (!sodiumReady()) return VaultCoreStatus.unavailable;
+
+    V2Identity identity;
+    identity.vaultId[] = vaultId[];
+    identity.policyRevision = 1;
+    V2PasswordMethod[1] methods;
+    methods[0].profile = legacyWriteProfile;
+    ubyte[xNonceBytes] nonce;
+    ubyte[vaultKeyBytes] key, kek;
+    scope(exit)
+    {
+        zeroFixed(key);
+        zeroFixed(kek);
+    }
+    randombytes_buf(identity.generation.ptr, identity.generation.length);
+    randombytes_buf(methods[0].id.ptr, methods[0].id.length);
+    randombytes_buf(methods[0].salt.ptr, methods[0].salt.length);
+    randombytes_buf(methods[0].nonce.ptr, methods[0].nonce.length);
+    randombytes_buf(nonce.ptr, nonce.length);
+    randombytes_buf(key.ptr, key.length);
+
+    // Placeholder ciphertext is internal only; it establishes the canonical
+    // descriptor and exact final payload length before encryption.
+    auto cipher = new ubyte[plaintext.length + aeadTagBytes];
+    ubyte[] candidate, aad;
+    const nsBytes = cast(const(ubyte)[])ns.serialize();
+    if (!encodeV2Image(nsBytes, identity, nonce, methods[], cipher, candidate) ||
+        !buildV2WrapAAD(candidate, 0, aad))
+        return VaultCoreStatus.backendFailure;
+    if (!deriveKek(passphrase, methods[0].salt, methods[0].profile.ops,
+        methods[0].profile.memory, kek))
+        return VaultCoreStatus.backendFailure;
+    ulong actual;
+    if (crypto_aead_xchacha20poly1305_ietf_encrypt(
+        methods[0].wrappedKey.ptr, &actual, key.ptr, key.length,
+        aad.ptr, aad.length, null, methods[0].nonce.ptr, kek.ptr) != 0 ||
+        actual != methods[0].wrappedKey.length)
+        return VaultCoreStatus.backendFailure;
+    zeroFixed(kek);
+    if (!encodeV2Image(nsBytes, identity, nonce, methods[], cipher, candidate) ||
+        !buildV2PayloadAAD(candidate, aad))
+        return VaultCoreStatus.backendFailure;
+    actual = 0;
+    if (crypto_aead_xchacha20poly1305_ietf_encrypt(
+        cipher.ptr, &actual, plaintext.ptr, plaintext.length,
+        aad.ptr, aad.length, null, nonce.ptr, key.ptr) != 0 ||
+        actual != cipher.length)
+        return VaultCoreStatus.backendFailure;
+    zeroFixed(key);
+    if (!encodeV2Image(nsBytes, identity, nonce, methods[], cipher, candidate))
+        return VaultCoreStatus.backendFailure;
+    image = candidate;
+    return VaultCoreStatus.ok;
+}
+
+@("candidate v2 writer roundtrip uses fresh generation, salts and nonces")
+unittest
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    auto ns = CredentialNamespace("org.example.writer");
+    auto password = SecretBuffer(cast(const(ubyte)[]) "public-writer-password");
+    immutable ubyte[] payload = x"504c443101000000000102030405060708090a0b0c0d0e0f040000004100ff42";
+    ubyte[16] vaultId;
+    vaultId[] = 0x42;
+    ubyte[] a, b;
+    assert(createV2PasswordImage(ns, vaultId, password, payload, a) == VaultCoreStatus.ok);
+    assert(createV2PasswordImage(ns, vaultId, password, payload, b) == VaultCoreStatus.ok);
+    V2Layout layout;
+    assert(inspectV2Framing(a, layout));
+    assert(a[32 .. 48] == vaultId[]);
+    assert(b[32 .. 48] == vaultId[]);
+    assert(a[48 .. 64] != b[48 .. 64]);
+    assert(a[72 .. 96] != b[72 .. 96]);
+    const pos = layout.manifestOffset;
+    assert(a[pos + 40 .. pos + 64] != b[pos + 40 .. pos + 64]);
+    assert(a[pos + 64 .. pos + 80] != b[pos + 64 .. pos + 80]);
+    foreach (image; [a, b])
+    {
+        ubyte[16] method;
+        method[] = image[pos + 4 .. pos + 20];
+        bool called;
+        assert(verifyV2Password(image, ns, method, password,
+            (scope const(ubyte)[] bytes) @safe {
+                assert(bytes == payload);
+                called = true;
+            }) == VaultCoreStatus.ok);
+        assert(called);
+    }
+    assert(createV2PasswordImage(ns, vaultId, password, payload[0 .. 7], a)
+        != VaultCoreStatus.ok);
+    assert(a is null);
+}
+
+@("v2 independent authenticated vector and full policy validation")
+unittest
+{
+    import credentials.backend.vault.v2_encoding :
+        buildV2WrapAAD, buildV2PayloadAAD;
+    immutable ubyte[] image = x"43524544564c5432020001000100000012000200000100003000000000000000565656565656565656565656565656564747474747474747474747474747474701000000000000004e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e000000006f72672e6578616d706c652e766563746f72800000000101010101010101010101010101010101000100010000000300000000000004000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b15151515151515151515151515151515571a5079d1f7b2c0e3a3911e0904470eb6bcce042ecf09c34e2217278de9d785aa92a1c264964f5264235a42bfb6c337800000000202020202020202020202020202020201000100010000000300000000000004000000000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c161616161616161616161616161616169411ecc019426432e5d7dd934cadc835ce246567ca8bc321ba13f860a93097a914ec1d2fa47cb04c95966853dad0371bebead329f460237171c41e738e45186c7c1637b91bbe357864d1ac24f87f383123efbea9d7a8c1d243ee4848f8d80d33";
+    immutable ubyte[] expected = x"504c443101000000000102030405060708090a0b0c0d0e0f040000004100ff42";
+    ubyte[] aad;
+    assert(buildV2WrapAAD(image, 0, aad));
+    assert(aad == x"63726564656e7469616c732d643a777261703a763202000100010012006f72672e6578616d706c652e766563746f725656565656565656565656565656565647474747474747474747474747474747800000000101010101010101010101010101010101000100010000000300000000000004000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b15151515151515151515151515151515");
+    assert(buildV2WrapAAD(image, 1, aad));
+    assert(aad == x"63726564656e7469616c732d643a777261703a763202000100010012006f72672e6578616d706c652e766563746f725656565656565656565656565656565647474747474747474747474747474747800000000202020202020202020202020202020201000100010000000300000000000004000000000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c16161616161616161616161616161616");
+    assert(buildV2PayloadAAD(image, aad));
+    assert(aad == x"63726564656e7469616c732d643a7061796c6f61643a763243524544564c5432020001000100000012000200000100003000000000000000565656565656565656565656565656564747474747474747474747474747474701000000000000004e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e000000006f72672e6578616d706c652e766563746f72800000000101010101010101010101010101010101000100010000000300000000000004000000000b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b15151515151515151515151515151515571a5079d1f7b2c0e3a3911e0904470eb6bcce042ecf09c34e2217278de9d785aa92a1c264964f5264235a42bfb6c337800000000202020202020202020202020202020201000100010000000300000000000004000000000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c161616161616161616161616161616169411ecc019426432e5d7dd934cadc835ce246567ca8bc321ba13f860a93097a914ec1d2fa47cb04c95966853dad0371b");
+    auto ns = CredentialNamespace("org.example.vector");
+    auto a = SecretBuffer(cast(const(ubyte)[]) "public-vector-a");
+    auto b = SecretBuffer(cast(const(ubyte)[]) "public-vector-b");
+    ubyte[16] id;
+    bool called;
+    SecretCallback check = (scope const(ubyte)[] bytes) @safe {
+        assert(bytes == expected);
+        called = true;
+    };
+    id[] = 1;
+    assert(verifyV2Password(image, ns, id, a, check) == VaultCoreStatus.ok);
+    assert(called);
+    called = false;
+    id[] = 2;
+    assert(verifyV2Password(image, ns, id, b, check) == VaultCoreStatus.ok);
+    assert(called);
+    called = false;
+    assert(verifyV2Password(image, ns, id, a, check) == VaultCoreStatus.permissionDenied);
+    assert(!called);
+    id[] = 1;
+    foreach (offset; [64, 72, 326, 421])
+    {
+        auto changed = image.dup;
+        changed[offset] ^= 2;
+        assert(verifyV2Password(changed, ns, id, a, check) != VaultCoreStatus.ok);
+        assert(!called);
+    }
+}
+
 enum size_t maximumVaultImageBytes =
     fixedHeaderBytes + 96 + maxPayloadBytes + aeadTagBytes;
 
