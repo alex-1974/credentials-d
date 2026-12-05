@@ -1,0 +1,46 @@
+name: Composite HKDF Qualification
+on:
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install signature verifier
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Verify and build isolated upstream point release
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/composite-hkdf"
+          mkdir -p "$work"
+          cd "$work"
+          archive=libsodium-1.0.20.tar.gz
+          url="https://download.libsodium.org/libsodium/releases/$archive"
+          curl --fail --location --retry 3 "$url" -o "$archive"
+          curl --fail --location --retry 3 "$url.minisig" -o "$archive.minisig"
+          minisign -Vm "$archive" -P RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3
+          sha256sum "$archive"
+          mkdir source
+          tar -xf "$archive" -C source --strip-components=1
+          cd source
+          ./configure --prefix="$work/install" --disable-shared --enable-static
+          make -j2
+          make check
+          make install
+      - name: Compare native HKDF with independent Python reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/composite-hkdf"
+          python3 tests/composite-kdf-vectors/generate.py > "$work/vector.json"
+          python3 -c 'import json,sys,pathlib; v=json.load(open(sys.argv[1])); pathlib.Path(sys.argv[2]).write_bytes(bytes.fromhex(v["info"])); print(v["prk"]); print(v["kek"])' "$work/vector.json" "$work/info.bin" > "$work/expected.txt"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -I"$work/install/include" qualification/composite-hkdf/native.c "$work/install/lib/libsodium.a" -pthread -o "$work/native"
+          "$work/native" "$work/info.bin" > "$work/actual.txt"
+          diff -u "$work/expected.txt" "$work/actual.txt"
+          echo "Composite native HKDF reference equality PASS"
