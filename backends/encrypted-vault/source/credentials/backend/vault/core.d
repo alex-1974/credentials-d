@@ -1252,6 +1252,96 @@ unittest
     assert(a is null);
 }
 
+// Explicit single-password migration preparation. The source must have
+// been unlocked by the caller, with all external protector/recovery decisions
+// made separately. This function never persists or modifies the source.
+VaultCoreStatus prepareV1PasswordMigration(
+    scope const(ubyte)[] source,
+    CredentialNamespace ns,
+    VaultSession sourceSession,
+    scope ref const SecretBuffer destinationPassword,
+    out ubyte[] candidate
+) @safe
+{
+    candidate = null;
+    if (destinationPassword.empty) return VaultCoreStatus.invalidInput;
+    HeaderView header;
+    ubyte[] plaintext;
+    RecordView[] records;
+    scope(exit)
+    {
+        if (plaintext !is null) zero(plaintext);
+    }
+    auto status = openPayloadUnlocked(source, ns, sourceSession,
+        header, plaintext, records);
+    if (status != VaultCoreStatus.ok) return status;
+    ubyte[] next;
+    status = createV2PasswordImage(ns, header.vaultId,
+        destinationPassword, plaintext, next);
+    if (status != VaultCoreStatus.ok) return status;
+
+    // Authenticate the newly constructed candidate before returning it.
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    V2Layout layout;
+    if (!inspectV2Framing(next, layout) || layout.methodCount != 1)
+        return VaultCoreStatus.backendFailure;
+    if (next[32 .. 48] != header.vaultId[])
+        return VaultCoreStatus.backendFailure;
+    ubyte[16] method;
+    method[] = next[layout.manifestOffset + 4 .. layout.manifestOffset + 20];
+    bool equal;
+    status = verifyV2Password(next, ns, method, destinationPassword,
+        (scope const(ubyte)[] bytes) @safe { equal = bytes == plaintext; });
+    if (status != VaultCoreStatus.ok) return status;
+    if (!equal) return VaultCoreStatus.backendFailure;
+    candidate = next;
+    return VaultCoreStatus.ok;
+}
+
+@("v1 migration preserves vault identity and complete record bytes")
+unittest
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    auto ns = CredentialNamespace("org.example.migration");
+    auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "old-public-password");
+    auto newPassword = SecretBuffer(cast(const(ubyte)[]) "new-public-password");
+    auto secret = SecretBuffer(cast(const(ubyte)[]) [0x41, 0, 0xff, 0x42]);
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    ubyte[] source, candidate;
+    assert(createEmptyVaultImage(ns, oldPassword, source) == VaultCoreStatus.ok);
+    assert(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
+    string locator;
+    assert(vaultPutUnlocked(source, ns, session, secret, locator) == VaultCoreStatus.ok);
+    auto snapshot = source.dup;
+    HeaderView header;
+    ubyte[] plain;
+    RecordView[] records;
+    scope(exit) { if (plain !is null) zero(plain); }
+    assert(openPayloadUnlocked(source, ns, session, header, plain, records) == VaultCoreStatus.ok);
+    assert(prepareV1PasswordMigration(source, ns, session, newPassword, candidate) == VaultCoreStatus.ok);
+    assert(source == snapshot);
+    assert(session.matchesVault(header.vaultId));
+    V2Layout layout;
+    assert(inspectV2Framing(candidate, layout));
+    assert(candidate[32 .. 48] == header.vaultId[]);
+    ubyte[16] method;
+    method[] = candidate[layout.manifestOffset + 4 .. layout.manifestOffset + 20];
+    bool matched;
+    assert(verifyV2Password(candidate, ns, method, newPassword,
+        (scope const(ubyte)[] bytes) @safe { matched = bytes == plain; }) == VaultCoreStatus.ok);
+    assert(matched);
+    assert(verifyV2Password(candidate, ns, method, oldPassword,
+        (scope const(ubyte)[]) @safe { assert(0); }) == VaultCoreStatus.permissionDenied);
+    auto changed = source.dup;
+    changed[$-1] ^= 1;
+    assert(prepareV1PasswordMigration(changed, ns, session, newPassword, candidate) != VaultCoreStatus.ok);
+    assert(candidate is null);
+    session.clear();
+    assert(prepareV1PasswordMigration(source, ns, session, newPassword, candidate) == VaultCoreStatus.locked);
+    assert(candidate is null);
+}
+
 @("v2 session admission authenticates complete policy before retaining key")
 unittest
 {
