@@ -71,9 +71,14 @@ void main(string[] args)
         enforce(verifyV2SessionPayload(observed, ns, session,
             (scope const(ubyte)[] bytes) @safe { payload = bytes.dup; }) == VaultCoreStatus.ok);
         enforce(payload.length == 32 && payload[28 .. 32] == expected);
-        import std.digest : toHexString;
-        import std.ascii : toLower;
-        enforce(toLower(toHexString(payload[8 .. 24])) == locator);
+        enum digits = "0123456789abcdef";
+        char[32] encoded;
+        foreach (i, value; payload[8 .. 24])
+        {
+            encoded[2*i] = digits[value >> 4];
+            encoded[2*i+1] = digits[value & 15];
+        }
+        enforce(encoded[] == locator);
         enforce(reopenV2PasswordFile(path, ns, newPassword, stale, fs) == VaultCoreStatus.ok);
         enforce(planV2PasswordRotation(observed, ns, session, rotatedPassword, plan) == VaultCoreStatus.ok);
         enforce(commitPreparedMigration(path, ns, plan, session, fs) == MigrationCommitStatus.ok);
