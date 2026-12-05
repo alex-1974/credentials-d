@@ -11,6 +11,14 @@ import std.path : buildPath;
 
 void main(string[] args)
 {
+    version (VaultTransactionQualification)
+    {
+        if (args.length == 3 && (args[1] == "crash-before" || args[1] == "crash-after"))
+        {
+            crashChild(args[2], args[1] == "crash-before");
+            return;
+        }
+    }
     if (args.length == 3 && args[1] == "writer")
     {
         independentWriter(args[2]);
@@ -186,6 +194,109 @@ void main(string[] args)
         == MigrationReconcileStatus.differentImage);
     enforce(unlockVaultSession(updated, ns, oldPassword, session) == VaultCoreStatus.ok);
     writeln("migration independent process writer conflict PASS");
+    version (VaultTransactionQualification) qualifyCrashes(args[1]);
+}
+
+version (VaultTransactionQualification)
+{
+    private void crashChild(string path, bool before)
+    {
+        auto ns = CredentialNamespace("org.example.transactions");
+        auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "synthetic-old-password");
+        auto newPassword = SecretBuffer(cast(const(ubyte)[]) "synthetic-new-password");
+        auto session = new VaultSession;
+        ubyte[] source;
+        {
+            VaultFileLock lock;
+            enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+            enforce(readVaultImage(path, source) == VaultFileStatus.ok);
+        }
+        enforce(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
+        V1PasswordMigrationPlan plan;
+        enforce(planV1PasswordMigration(source, ns, session, newPassword, true, plan) == VaultCoreStatus.ok);
+        VaultFileStatus fs;
+        commitPreparedMigration(path, ns, plan, session, fs,
+            before ? MigrationFault.crashBeforeRename : MigrationFault.crashAfterRename);
+        enforce(false, "expected abrupt process exit");
+    }
+
+    private void qualifyCrashes(string directory)
+    {
+        import std.process : spawnProcess, wait;
+        import std.file : thisExePath, dirEntries, SpanMode;
+        import std.path : baseName;
+        import std.algorithm.searching : startsWith;
+        auto ns = CredentialNamespace("org.example.transactions");
+        auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "synthetic-old-password");
+        auto newPassword = SecretBuffer(cast(const(ubyte)[]) "synthetic-new-password");
+        auto secret = SecretBuffer(cast(const(ubyte)[]) "synthetic crash record");
+        auto session = new VaultSession;
+        scope(exit) session.clear();
+        foreach (before; [true, false])
+        {
+            string path = buildPath(directory, before ? "crash-before.vault" : "crash-after.vault");
+            ubyte[] source;
+            enforce(createEmptyVaultImage(ns, oldPassword, source) == VaultCoreStatus.ok);
+            enforce(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
+            string locator;
+            enforce(vaultPutUnlocked(source, ns, session, secret, locator) == VaultCoreStatus.ok);
+            session.clear();
+            {
+                VaultFileLock lock;
+                enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+                enforce(createVaultImage(path, source) == VaultFileStatus.ok);
+            }
+            auto child = spawnProcess([thisExePath(), before ? "crash-before" : "crash-after", path]);
+            enforce(wait(child) == (before ? 91 : 92), "unexpected crash exit status");
+            ubyte[] observed;
+            {
+                VaultFileLock lock;
+                enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+                enforce(readCandidateVaultImage(path, observed) == VaultFileStatus.ok);
+            }
+            size_t leftovers;
+            foreach (entry; dirEntries(directory, SpanMode.shallow))
+            {
+                if (!baseName(entry.name).startsWith(baseName(path) ~ ".tmp-")) continue;
+                ++leftovers;
+                // The interrupted writer only leaves a complete encrypted
+                // candidate; validate the file, never promote it.
+                ubyte[] abandoned;
+                enforce(readCandidateVaultImage(entry.name, abandoned) == VaultFileStatus.ok);
+                V2Layout layout;
+                enforce(inspectV2Framing(abandoned, layout));
+                ubyte[16] method;
+                method[] = abandoned[layout.manifestOffset+4 .. layout.manifestOffset+20];
+                enforce(verifyV2Password(abandoned, ns, method, newPassword,
+                    (scope const(ubyte)[]) @safe {}) == VaultCoreStatus.ok);
+            }
+            enforce(leftovers == (before ? 1 : 0));
+            bool called;
+            if (before)
+            {
+                enforce(observed == source);
+                enforce(unlockVaultSession(observed, ns, oldPassword, session) == VaultCoreStatus.ok);
+                enforce(vaultAcquireUnlocked(observed, ns, session, locator,
+                    (scope const(ubyte)[] bytes) @safe {
+                        called = bytes == cast(const(ubyte)[]) "synthetic crash record";
+                    }) == VaultCoreStatus.ok);
+            }
+            else
+            {
+                enforce(observed != source);
+                VaultFileStatus fs;
+                enforce(reopenV2PasswordFile(path, ns, newPassword, session, fs) == VaultCoreStatus.ok);
+                enforce(verifyV2SessionPayload(observed, ns, session,
+                    (scope const(ubyte)[] bytes) @safe {
+                        called = bytes.length == 28 + "synthetic crash record".length &&
+                            bytes[28 .. $] == cast(const(ubyte)[]) "synthetic crash record";
+                    }) == VaultCoreStatus.ok);
+            }
+            enforce(called);
+            session.clear();
+            writeln("migration abrupt exit recovery PASS: ", before ? "beforeRename" : "afterRename");
+        }
+    }
 }
 
 private void independentWriter(string path)
