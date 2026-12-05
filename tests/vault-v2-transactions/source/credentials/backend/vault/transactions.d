@@ -1,0 +1,131 @@
+module credentials.backend.vault.transactions;
+
+import credentials.backend.vault.core;
+import credentials.backend.vault.posix_file;
+import credentials.backend.vault.session : VaultSession;
+import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+import credentials : CredentialNamespace, SecretBuffer;
+import std.exception : enforce;
+import std.stdio : writeln;
+import std.path : buildPath;
+
+void main(string[] args)
+{
+    enforce(args.length == 2, "usage: vault-v2-transactions private-directory");
+    auto ns = CredentialNamespace("org.example.transactions");
+    auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "synthetic-old-password");
+    auto newPassword = SecretBuffer(cast(const(ubyte)[]) "synthetic-new-password");
+    auto rotatedPassword = SecretBuffer(cast(const(ubyte)[]) "synthetic-rotated-password");
+    immutable ubyte[] expected = x"4100ff42";
+    auto secret = SecretBuffer(expected);
+    auto session = new VaultSession;
+    auto stale = new VaultSession;
+    scope(exit) { session.clear(); stale.clear(); }
+
+    foreach (fault; [MigrationFault.beforeRename, MigrationFault.afterRename, MigrationFault.none])
+    {
+        import std.conv : to;
+        string path = buildPath(args[1], "migration-" ~ to!string(fault) ~ ".vault");
+        ubyte[] source;
+        enforce(createEmptyVaultImage(ns, oldPassword, source) == VaultCoreStatus.ok);
+        enforce(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
+        string locator;
+        enforce(vaultPutUnlocked(source, ns, session, secret, locator) == VaultCoreStatus.ok);
+        {
+            VaultFileLock lock;
+            enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+            enforce(createVaultImage(path, source) == VaultFileStatus.ok);
+        }
+        V1PasswordMigrationPlan plan;
+        enforce(planV1PasswordMigration(source, ns, session, newPassword, true, plan) == VaultCoreStatus.ok);
+        VaultFileStatus fs;
+        auto outcome = commitPreparedMigration(path, ns, plan, session, fs, fault);
+        enforce(!session.unlocked);
+        ubyte[] observed;
+        {
+            VaultFileLock lock;
+            enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+            enforce(readCandidateVaultImage(path, observed) == VaultFileStatus.ok);
+        }
+        if (fault == MigrationFault.beforeRename)
+        {
+            enforce(outcome == MigrationCommitStatus.fileFailure);
+            enforce(observed == source);
+            enforce(unlockVaultSession(observed, ns, oldPassword, session) == VaultCoreStatus.ok);
+            bool called;
+            enforce(vaultAcquireUnlocked(observed, ns, session, locator,
+                (scope const(ubyte)[] bytes) @safe { called = bytes == expected; }) == VaultCoreStatus.ok);
+            enforce(called);
+            session.clear();
+            writeln("migration pre-rename original preservation PASS");
+            continue;
+        }
+        enforce(outcome == (fault == MigrationFault.afterRename ?
+            MigrationCommitStatus.outcomeUnknown : MigrationCommitStatus.ok));
+        enforce(observed != source);
+        enforce(reopenV2PasswordFile(path, ns, oldPassword, session, fs) == VaultCoreStatus.permissionDenied);
+        enforce(!session.unlocked);
+        enforce(reopenV2PasswordFile(path, ns, newPassword, session, fs) == VaultCoreStatus.ok);
+        // Verify locator and binary content in the authenticated PLD1 payload.
+        ubyte[] payload;
+        enforce(verifyV2SessionPayload(observed, ns, session,
+            (scope const(ubyte)[] bytes) @safe { payload = bytes.dup; }) == VaultCoreStatus.ok);
+        enforce(payload.length == 32 && payload[28 .. 32] == expected);
+        import std.digest : toHexString;
+        import std.ascii : toLower;
+        enforce(toLower(toHexString(payload[8 .. 24])) == locator);
+        enforce(reopenV2PasswordFile(path, ns, newPassword, stale, fs) == VaultCoreStatus.ok);
+        enforce(planV2PasswordRotation(observed, ns, session, rotatedPassword, plan) == VaultCoreStatus.ok);
+        enforce(commitPreparedMigration(path, ns, plan, session, fs) == MigrationCommitStatus.ok);
+        enforce(!session.unlocked);
+        ubyte[] rotated;
+        {
+            VaultFileLock lock;
+            enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+            enforce(readCandidateVaultImage(path, rotated) == VaultFileStatus.ok);
+        }
+        enforce(rotated[32 .. 48] == observed[32 .. 48]);
+        enforce(rotated[48 .. 64] != observed[48 .. 64]);
+        bool called;
+        enforce(verifyV2SessionPayload(rotated, ns, stale,
+            (scope const(ubyte)[]) @safe { called = true; }) == VaultCoreStatus.locked);
+        enforce(!called && !stale.unlocked);
+        enforce(reopenV2PasswordFile(path, ns, rotatedPassword, session, fs) == VaultCoreStatus.ok);
+        enforce(verifyV2SessionPayload(rotated, ns, session,
+            (scope const(ubyte)[] bytes) @safe { called = bytes == payload; }) == VaultCoreStatus.ok);
+        enforce(called);
+        session.clear();
+        writeln("migration and rotation reopen PASS: ", fault);
+    }
+
+    // A cooperative writer changes the source between plan and commit.
+    string path = buildPath(args[1], "conflict.vault");
+    ubyte[] source;
+    enforce(createEmptyVaultImage(ns, oldPassword, source) == VaultCoreStatus.ok);
+    enforce(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
+    {
+        VaultFileLock lock;
+        enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+        enforce(createVaultImage(path, source) == VaultFileStatus.ok);
+    }
+    V1PasswordMigrationPlan plan;
+    enforce(planV1PasswordMigration(source, ns, session, newPassword, true, plan) == VaultCoreStatus.ok);
+    {
+        VaultFileLock lock;
+        enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+        string locator;
+        enforce(vaultPutUnlocked(source, ns, session, secret, locator) == VaultCoreStatus.ok);
+        enforce(replaceVaultImage(path, source) == VaultFileStatus.ok);
+    }
+    VaultFileStatus fs;
+    enforce(commitPreparedMigration(path, ns, plan, session, fs) == MigrationCommitStatus.conflict);
+    enforce(!session.unlocked);
+    {
+        VaultFileLock lock;
+        ubyte[] observed;
+        enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+        enforce(readVaultImage(path, observed) == VaultFileStatus.ok);
+        enforce(observed == source);
+    }
+    writeln("migration cooperative writer conflict PASS");
+}
