@@ -50,7 +50,19 @@ void main(string[] args)
             enforce(createVaultImage(path, source) == VaultFileStatus.ok);
         }
         V1PasswordMigrationPlan plan;
-        enforce(planV1PasswordMigration(source, ns, session, newPassword, true, plan) == VaultCoreStatus.ok);
+        enforce(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.noKnownExternalMethods(), plan) == VaultCoreStatus.ok);
+        // Unsupported retained methods must reject planning without changing
+        // the file or invalidating the authenticated source session.
+        V1PasswordMigrationPlan rejected;
+        auto retain = LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+            [LegacyRecoveryMethod("synthetic-external-key", LegacyRecoveryDisposition.retain)]);
+        enforce(planV1PasswordMigration(source, ns, session, newPassword, retain, rejected)
+            == VaultCoreStatus.invalidInput);
+        enforce(rejected is null && session.unlocked);
+        auto retire = LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+            [LegacyRecoveryMethod("synthetic-external-key", LegacyRecoveryDisposition.retire)]);
+        enforce(planV1PasswordMigration(source, ns, session, newPassword, retire, plan)
+            == VaultCoreStatus.ok);
         auto receipt = plan.receipt();
         enforce(receipt !is null);
         VaultFileStatus fs;
@@ -143,7 +155,7 @@ void main(string[] args)
         enforce(createVaultImage(path, source) == VaultFileStatus.ok);
     }
     V1PasswordMigrationPlan plan;
-    enforce(planV1PasswordMigration(source, ns, session, newPassword, true, plan) == VaultCoreStatus.ok);
+    enforce(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.noKnownExternalMethods(), plan) == VaultCoreStatus.ok);
     {
         VaultFileLock lock;
         enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
@@ -169,7 +181,7 @@ void main(string[] args)
     import std.process : spawnProcess, wait;
     import std.file : thisExePath;
     enforce(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
-    enforce(planV1PasswordMigration(source, ns, session, newPassword, true, plan) == VaultCoreStatus.ok);
+    enforce(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.noKnownExternalMethods(), plan) == VaultCoreStatus.ok);
     auto receipt = plan.receipt();
     auto child = spawnProcess([thisExePath(), "writer", path]);
     enforce(wait(child) == 0, "independent writer failed");
@@ -213,7 +225,7 @@ version (VaultTransactionQualification)
         }
         enforce(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
         V1PasswordMigrationPlan plan;
-        enforce(planV1PasswordMigration(source, ns, session, newPassword, true, plan) == VaultCoreStatus.ok);
+        enforce(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.noKnownExternalMethods(), plan) == VaultCoreStatus.ok);
         VaultFileStatus fs;
         commitPreparedMigration(path, ns, plan, session, fs,
             before ? MigrationFault.crashBeforeRename : MigrationFault.crashAfterRename);
