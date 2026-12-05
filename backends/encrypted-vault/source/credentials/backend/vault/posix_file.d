@@ -50,7 +50,12 @@ import core.sys.posix.unistd :
     read,
     unlink,
     write;
-import credentials.backend.vault.core : maximumVaultImageBytes;
+import credentials.backend.vault.core : maximumVaultImageBytes, V1PasswordMigrationPlan, MigrationReceipt, VaultCoreStatus, unlockV2PasswordSession, unlockVaultSession;
+import credentials.secret : SecretBuffer;
+import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+import credentials.backend.vault.session : VaultSession;
+import credentials.namespace : CredentialNamespace;
+import credentials.backend.vault.v2_framing : v2HeaderBytes, v2MaxMethods, v2PasswordEntryBytes, v2MaxCipherBytes;
 import credentials.random : generateSecureLocator;
 import std.path : dirName;
 import std.string : toStringz;
@@ -311,6 +316,15 @@ VaultFileStatus readVaultImage(
     out ubyte[] image
 ) @trusted
 {
+    return readBoundedVaultImage(vaultPath, maximumVaultImageBytes, image);
+}
+
+enum size_t maximumV2FileBytes = v2HeaderBytes + 96 +
+    v2MaxMethods * v2PasswordEntryBytes + v2MaxCipherBytes;
+
+private VaultFileStatus readBoundedVaultImage(string vaultPath, size_t maxBytes,
+    out ubyte[] image) @trusted
+{
     image = null;
 
     const pathZ = toStringz(vaultPath);
@@ -339,7 +353,7 @@ VaultFileStatus readVaultImage(
     if (size == 0)
         return VaultFileStatus.unsafeState;
 
-    if (size > maximumVaultImageBytes || size > size_t.max)
+    if (size > maxBytes || size > size_t.max)
         return VaultFileStatus.tooLarge;
 
     image = new ubyte[cast(size_t) size];
@@ -356,12 +370,13 @@ VaultFileStatus readVaultImage(
 private VaultFileStatus writeEncryptedTemp(
     string vaultPath,
     scope const(ubyte)[] image,
-    out string tempPath
+    out string tempPath,
+    size_t maxBytes = maximumVaultImageBytes
 ) @trusted
 {
     tempPath = null;
 
-    if (image.length == 0 || image.length > maximumVaultImageBytes)
+    if (image.length == 0 || image.length > maxBytes)
         return VaultFileStatus.tooLarge;
 
     string random;
@@ -453,12 +468,20 @@ VaultFileStatus replaceVaultImage(
     scope const(ubyte)[] image
 ) @trusted
 {
+    return replaceBoundedVaultImage(vaultPath, image, maximumVaultImageBytes);
+}
+
+private VaultFileStatus replaceBoundedVaultImage(
+    string vaultPath, scope const(ubyte)[] image, size_t maxBytes,
+    MigrationFault fault = MigrationFault.none
+) @trusted
+{
     auto status = verifyPrivateParent(vaultPath);
     if (status != VaultFileStatus.ok)
         return status;
 
     string tempPath;
-    status = writeEncryptedTemp(vaultPath, image, tempPath);
+    status = writeEncryptedTemp(vaultPath, image, tempPath, maxBytes);
     if (status != VaultFileStatus.ok)
         return status;
 
@@ -472,14 +495,200 @@ VaultFileStatus replaceVaultImage(
             unlink(tempZ);
     }
 
+    version (VaultTransactionQualification)
+    {
+        if (fault == MigrationFault.crashBeforeRename)
+        {
+            import core.sys.posix.unistd : _exit;
+            _exit(91);
+        }
+    }
+    if (fault == MigrationFault.beforeRename)
+        return VaultFileStatus.ioFailure;
     if (rename(tempZ, pathZ) != 0)
         return errnoStatus(errno);
 
     renamed = true;
+    version (VaultTransactionQualification)
+    {
+        if (fault == MigrationFault.crashAfterRename)
+        {
+            import core.sys.posix.unistd : _exit;
+            _exit(92);
+        }
+    }
+    if (fault == MigrationFault.afterRename)
+        return VaultFileStatus.commitUncertain;
 
     status = syncParent(vaultPath);
     if (status != VaultFileStatus.ok)
         return VaultFileStatus.commitUncertain;
 
     return VaultFileStatus.ok;
+}
+
+
+// Internal migration commit only. The public v1 adapter must not call this
+// until v2 reopen, recovery policy and operation dispatch are qualified.
+// Internal deterministic qualification points. These simulate returned
+// failures, not power loss, kernel crashes or actual fsync failures.
+enum MigrationFault
+{
+    none, beforeRename, afterRename,
+    // Only the qualification build admits process termination.
+    crashBeforeRename, crashAfterRename
+}
+
+enum MigrationCommitStatus
+{
+    ok,
+    conflict,
+    invalidInput,
+    fileFailure,
+    outcomeUnknown
+}
+
+MigrationCommitStatus commitPreparedMigration(
+    string path, CredentialNamespace ns, V1PasswordMigrationPlan plan,
+    VaultSession session, out VaultFileStatus fileStatus,
+    MigrationFault fault = MigrationFault.none
+) @safe
+{
+    fileStatus = VaultFileStatus.ok;
+    version (VaultTransactionQualification) {}
+    else
+    {
+        if (fault == MigrationFault.crashBeforeRename ||
+            fault == MigrationFault.crashAfterRename)
+            return MigrationCommitStatus.invalidInput;
+    }
+    if (path.length == 0 || !ns.valid || plan is null || session is null ||
+        !session.unlocked)
+        return MigrationCommitStatus.invalidInput;
+    foreach (c; path)
+        if (c == '\0') return MigrationCommitStatus.invalidInput;
+    VaultFileLock lock;
+    fileStatus = acquireVaultFileLock(path, lock);
+    if (fileStatus != VaultFileStatus.ok)
+        return MigrationCommitStatus.fileFailure;
+    ubyte[] observed;
+    fileStatus = readBoundedVaultImage(path, maximumV2FileBytes, observed);
+    if (fileStatus != VaultFileStatus.ok)
+        return MigrationCommitStatus.fileFailure;
+    immutable(ubyte)[] target;
+    if (!plan.takeCandidate(observed, ns, session, target))
+    {
+        session.clear();
+        return MigrationCommitStatus.conflict;
+    }
+    // A v2 image has a different maximum than a legacy image. Do not relax
+    // the legacy read/write limit for existing callers.
+    // Once a commit is attempted, require fresh authentication regardless
+    // of outcome. This also covers errors before rename conservatively.
+    scope(exit) session.clear();
+    fileStatus = replaceBoundedVaultImage(path, target, maximumV2FileBytes, fault);
+    if (fileStatus == VaultFileStatus.commitUncertain)
+        return MigrationCommitStatus.outcomeUnknown;
+    if (fileStatus != VaultFileStatus.ok)
+        return MigrationCommitStatus.fileFailure;
+    return MigrationCommitStatus.ok;
+}
+
+// Reopen a candidate under the stable lock. No public format dispatch yet.
+VaultCoreStatus reopenV2PasswordFile(string path, CredentialNamespace ns,
+    scope ref const SecretBuffer password, VaultSession session,
+    out VaultFileStatus fileStatus) @safe
+{
+    fileStatus = VaultFileStatus.ok;
+    if (session is null) return VaultCoreStatus.invalidInput;
+    session.clear();
+    if (path.length == 0 || !ns.valid) return VaultCoreStatus.invalidInput;
+    foreach (c; path) if (c == '\0') return VaultCoreStatus.invalidInput;
+    VaultFileLock lock;
+    fileStatus = acquireVaultFileLock(path, lock);
+    if (fileStatus != VaultFileStatus.ok) return VaultCoreStatus.backendFailure;
+    ubyte[] image;
+    fileStatus = readBoundedVaultImage(path, maximumV2FileBytes, image);
+    if (fileStatus != VaultFileStatus.ok) return VaultCoreStatus.backendFailure;
+    V2Layout layout;
+    if (!inspectV2Framing(image, layout)) return VaultCoreStatus.corruptData;
+    // Explicit single-method candidate qualification, never guess an
+    // alternative password method or run multiple KDFs automatically.
+    if (layout.methodCount != 1) return VaultCoreStatus.invalidInput;
+    ubyte[16] method;
+    method[] = image[layout.manifestOffset+4 .. layout.manifestOffset+20];
+    return unlockV2PasswordSession(image, ns, method, password, session);
+}
+
+// Internal bounded read for transaction qualification and v2 operations.
+// Caller holds the stable lock.
+VaultFileStatus readCandidateVaultImage(string path, out ubyte[] image) @safe
+{
+    return readBoundedVaultImage(path, maximumV2FileBytes, image);
+}
+
+// Reconciliation is observational, never a retry of the original write.
+// A differing image is deliberately not called an authenticated conflict:
+// the receipt cannot identify or authorize arbitrary competing images.
+enum MigrationReconcileStatus
+{
+    originalConfirmed,
+    destinationConfirmed,
+    differentImage,
+    authenticationFailed,
+    outcomeUnknown,
+    invalidInput
+}
+
+MigrationReconcileStatus reconcileMigration(
+    string path, CredentialNamespace ns, MigrationReceipt receipt,
+    scope ref const SecretBuffer originalPassword,
+    scope ref const SecretBuffer destinationPassword,
+    out VaultFileStatus fileStatus, out VaultCoreStatus coreStatus) @safe
+{
+    fileStatus = VaultFileStatus.ok;
+    coreStatus = VaultCoreStatus.ok;
+    if (path.length == 0 || !ns.valid || receipt is null)
+        return MigrationReconcileStatus.invalidInput;
+    foreach (c; path)
+        if (c == '\0') return MigrationReconcileStatus.invalidInput;
+    VaultFileLock lock;
+    fileStatus = acquireVaultFileLock(path, lock);
+    if (fileStatus != VaultFileStatus.ok)
+        return MigrationReconcileStatus.outcomeUnknown;
+    ubyte[] observed;
+    fileStatus = readBoundedVaultImage(path, maximumV2FileBytes, observed);
+    if (fileStatus != VaultFileStatus.ok)
+        return MigrationReconcileStatus.outcomeUnknown;
+    const original = receipt.matchesOriginal(observed, ns);
+    const destination = receipt.matchesDestination(observed, ns);
+    if (!original && !destination)
+        return MigrationReconcileStatus.differentImage;
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    V2Layout layout;
+    if (inspectV2Framing(observed, layout))
+    {
+        if (layout.methodCount != 1)
+            return MigrationReconcileStatus.authenticationFailed;
+        ubyte[16] method;
+        method[] = observed[layout.manifestOffset+4 .. layout.manifestOffset+20];
+        if (original)
+            coreStatus = unlockV2PasswordSession(observed, ns, method, originalPassword, session);
+        else
+            coreStatus = unlockV2PasswordSession(observed, ns, method, destinationPassword, session);
+    }
+    else if (original)
+        coreStatus = unlockVaultSession(observed, ns, originalPassword, session);
+    else
+        return MigrationReconcileStatus.authenticationFailed;
+    if (coreStatus != VaultCoreStatus.ok)
+        return MigrationReconcileStatus.authenticationFailed;
+    // The original and prepared target were written via file-sync before
+    // rename. Confirm the currently observed directory entry now.
+    fileStatus = syncParent(path);
+    if (fileStatus != VaultFileStatus.ok)
+        return MigrationReconcileStatus.outcomeUnknown;
+    return original ? MigrationReconcileStatus.originalConfirmed :
+        MigrationReconcileStatus.destinationConfirmed;
 }

@@ -27,6 +27,17 @@ final class VaultSession
     private ProtectedPages key_;
     private ubyte[16] vaultId_;
     private bool unlocked_;
+    private bool version2_;
+    private ubyte[16] generation_;
+    private ulong policyRevision_;
+    private ulong admissionEpoch_;
+
+    // Serialized by the owning adapter. Exhaustion fails closed rather than
+    // permitting an earlier authorization to become valid again.
+    @property ulong admissionEpoch() const scope @safe nothrow @nogc
+    {
+        return admissionEpoch_;
+    }
 
     @property bool unlocked() const scope @nogc nothrow @safe
     {
@@ -38,11 +49,43 @@ final class VaultSession
         scope const ubyte[16] vaultId
     ) @safe
     {
-        if (key.length != 32 || !key_.replace(key, PageProtection.bestEffort))
+        if (admissionEpoch_ == ulong.max || key.length != 32 || !key_.replace(key, PageProtection.bestEffort))
             return false;
         vaultId_[] = vaultId[];
+        ++admissionEpoch_;
+        unlocked_ = true;
+        version2_ = false;
+        generation_[] = 0;
+        policyRevision_ = 0;
+        return true;
+    }
+
+    // Internal v2 session admission. Caller must authenticate the complete
+    // image and policy before invoking this method.
+    bool setV2(scope const(ubyte)[] key, scope const ubyte[16] vaultId,
+        scope const ubyte[16] generation, ulong policyRevision) @safe
+    {
+        bool validId, validGeneration;
+        foreach (b; vaultId) if (b != 0) validId = true;
+        foreach (b; generation) if (b != 0) validGeneration = true;
+        if (admissionEpoch_ == ulong.max || !validId || !validGeneration || policyRevision == 0 ||
+            key.length != 32 || !key_.replace(key, PageProtection.bestEffort))
+            return false;
+        vaultId_[] = vaultId[];
+        generation_[] = generation[];
+        policyRevision_ = policyRevision;
+        ++admissionEpoch_;
+        version2_ = true;
         unlocked_ = true;
         return true;
+    }
+
+    bool matchesV2(scope const ubyte[16] vaultId,
+        scope const ubyte[16] generation, ulong policyRevision) const scope
+        @safe pure nothrow @nogc
+    {
+        return unlocked_ && version2_ && vaultId_ == vaultId &&
+            generation_ == generation && policyRevision_ == policyRevision;
     }
 
     @property ProtectionEvidence protection() const scope @safe nothrow @nogc
@@ -55,12 +98,15 @@ final class VaultSession
         key_.clear();
         vaultId_[] = 0;
         unlocked_ = false;
+        version2_ = false;
+        generation_[] = 0;
+        policyRevision_ = 0;
     }
 
     bool matchesVault(scope const ubyte[16] vaultId) const scope
         @nogc nothrow @safe
     {
-        if (!unlocked_)
+        if (!unlocked_ || version2_)
             return false;
 
         return vaultId_ == vaultId;
@@ -125,4 +171,31 @@ unittest
     assert(!session.unlocked);
     assert(!session.protection.locked && !session.protection.dumpExcluded);
     session.clear();
+}
+
+@("v2 sessions reject legacy access and mismatched generation or revision")
+unittest
+{
+    auto session = new VaultSession;
+    ubyte[32] key;
+    ubyte[16] id, generation, other;
+    key[] = 0xA5;
+    id[] = 1;
+    generation[] = 2;
+    other[] = 3;
+    assert(session.setV2(key[], id, generation, 1));
+    assert(session.matchesV2(id, generation, 1));
+    assert(!session.matchesVault(id));
+    assert(!session.matchesV2(other, generation, 1));
+    assert(!session.matchesV2(id, other, 1));
+    assert(!session.matchesV2(id, generation, 2));
+    assert(!session.setV2(key[], id, generation, 0));
+    assert(session.matchesV2(id, generation, 1));
+    assert(session.set(key[], id));
+    assert(session.matchesVault(id));
+    assert(!session.matchesV2(id, generation, 1));
+    assert(session.setV2(key[], id, generation, 2));
+    session.clear();
+    assert(!session.unlocked);
+    assert(!session.matchesV2(id, generation, 2));
 }

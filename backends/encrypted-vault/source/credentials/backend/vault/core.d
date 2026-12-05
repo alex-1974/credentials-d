@@ -1025,19 +1025,21 @@ package(credentials.backend.vault):
 // Candidate v2 verification only. Do not populate a v1 VaultSession:
 // generation-aware retained sessions are a separate migration prerequisite.
 // Caller must keep the image immutable for the duration of this operation.
-VaultCoreStatus verifyV2Password(
+private VaultCoreStatus authenticateV2Password(
     scope const(ubyte)[] image,
     CredentialNamespace ns,
     scope const ubyte[16] methodId,
     scope ref const SecretBuffer passphrase,
-    scope SecretCallback visitor
+    scope SecretCallback visitor,
+    VaultSession session
 ) @trusted
 {
     import credentials.backend.vault.v2_framing :
         V2Layout, inspectV2Framing, v2PasswordEntryBytes;
     import credentials.backend.vault.v2_encoding :
         buildV2WrapAAD, buildV2PayloadAAD;
-    if (!ns.valid || passphrase.empty || visitor is null)
+    if (!ns.valid || passphrase.empty || (visitor is null && session is null) ||
+        (visitor !is null && session !is null))
         return VaultCoreStatus.invalidInput;
     V2Layout layout;
     if (!inspectV2Framing(image, layout))
@@ -1093,14 +1095,44 @@ VaultCoreStatus verifyV2Password(
         layout.payloadLength, payloadAAD.ptr, payloadAAD.length,
         image[72 .. 96].ptr, key.ptr) != 0 || actual != plaintext.length)
         return VaultCoreStatus.corruptData;
-    zeroFixed(key);
     RecordView[] records;
     const status = parsePayload(plaintext, records);
     if (status != VaultCoreStatus.ok)
         return status;
-    // Internal scoped access to validated PLD1 bytes, not a consumer API.
-    visitor(plaintext);
+    if (session !is null)
+    {
+        ubyte[16] vaultId, generation;
+        vaultId[] = image[32 .. 48];
+        generation[] = image[48 .. 64];
+        ulong revision;
+        foreach (i; 0 .. 8) revision |= cast(ulong)image[64 + i] << (8 * i);
+        if (!session.setV2(key[], vaultId, generation, revision))
+            return VaultCoreStatus.backendFailure;
+    }
+    zeroFixed(key);
+    if (visitor !is null) visitor(plaintext);
     return VaultCoreStatus.ok;
+}
+
+// Separate verification and session admission; neither is a public API.
+VaultCoreStatus verifyV2Password(
+    scope const(ubyte)[] image, CredentialNamespace ns,
+    scope const ubyte[16] methodId, scope ref const SecretBuffer passphrase,
+    scope SecretCallback visitor) @safe
+{
+    if (visitor is null) return VaultCoreStatus.invalidInput;
+    return authenticateV2Password(image, ns, methodId, passphrase, visitor, null);
+}
+
+VaultCoreStatus unlockV2PasswordSession(
+    scope const(ubyte)[] image, CredentialNamespace ns,
+    scope const ubyte[16] methodId, scope ref const SecretBuffer passphrase,
+    VaultSession session) @safe
+{
+    if (session is null) return VaultCoreStatus.invalidInput;
+    // Explicit fail-closed admission, even when replacing an unlocked session.
+    session.clear();
+    return authenticateV2Password(image, ns, methodId, passphrase, null, session);
 }
 
 // Internal candidate writer for one password method. No persistence or
@@ -1218,6 +1250,512 @@ unittest
     assert(createV2PasswordImage(ns, vaultId, password, payload[0 .. 7], a)
         != VaultCoreStatus.ok);
     assert(a is null);
+}
+
+// Explicit single-password migration preparation. The source must have
+// been unlocked by the caller, with all external protector/recovery decisions
+// made separately. This function never persists or modifies the source.
+VaultCoreStatus prepareV1PasswordMigration(
+    scope const(ubyte)[] source,
+    CredentialNamespace ns,
+    VaultSession sourceSession,
+    scope ref const SecretBuffer destinationPassword,
+    out ubyte[] candidate
+) @safe
+{
+    candidate = null;
+    if (destinationPassword.empty) return VaultCoreStatus.invalidInput;
+    HeaderView header;
+    ubyte[] plaintext;
+    RecordView[] records;
+    scope(exit)
+    {
+        if (plaintext !is null) zero(plaintext);
+    }
+    auto status = openPayloadUnlocked(source, ns, sourceSession,
+        header, plaintext, records);
+    if (status != VaultCoreStatus.ok) return status;
+    ubyte[] next;
+    status = createV2PasswordImage(ns, header.vaultId,
+        destinationPassword, plaintext, next);
+    if (status != VaultCoreStatus.ok) return status;
+
+    // Authenticate the newly constructed candidate before returning it.
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    V2Layout layout;
+    if (!inspectV2Framing(next, layout) || layout.methodCount != 1)
+        return VaultCoreStatus.backendFailure;
+    if (next[32 .. 48] != header.vaultId[])
+        return VaultCoreStatus.backendFailure;
+    ubyte[16] method;
+    method[] = next[layout.manifestOffset + 4 .. layout.manifestOffset + 20];
+    bool equal;
+    status = verifyV2Password(next, ns, method, destinationPassword,
+        (scope const(ubyte)[] bytes) @safe { equal = bytes == plaintext; });
+    if (status != VaultCoreStatus.ok) return status;
+    if (!equal) return VaultCoreStatus.backendFailure;
+    candidate = next;
+    return VaultCoreStatus.ok;
+}
+
+// Revalidate the authoritative image on every v2 session access.
+VaultCoreStatus verifyV2SessionPayload(
+    scope const(ubyte)[] image, CredentialNamespace ns,
+    VaultSession session, scope SecretCallback visitor) @safe
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    import credentials.backend.vault.v2_encoding : buildV2PayloadAAD;
+    if (session is null || !session.unlocked) return VaultCoreStatus.locked;
+    if (visitor is null || !ns.valid) return VaultCoreStatus.invalidInput;
+    V2Layout layout;
+    if (!inspectV2Framing(image, layout) ||
+        image[100 .. layout.manifestOffset] != cast(const(ubyte)[])ns.serialize())
+    {
+        session.clear();
+        return VaultCoreStatus.corruptData;
+    }
+    ubyte[16] id, generation;
+    id[] = image[32 .. 48];
+    generation[] = image[48 .. 64];
+    ulong revision;
+    foreach (i; 0 .. 8) revision |= cast(ulong)image[64+i] << (8*i);
+    if (!session.matchesV2(id, generation, revision))
+    {
+        session.clear();
+        return VaultCoreStatus.locked;
+    }
+    ubyte[] aad;
+    if (!buildV2PayloadAAD(image, aad))
+    {
+        session.clear();
+        return VaultCoreStatus.corruptData;
+    }
+    auto plaintext = new ubyte[layout.payloadLength - aeadTagBytes];
+    scope(exit) zero(plaintext);
+    bool authenticated;
+    session.withKey((scope const(ubyte)[] key) @trusted {
+        ulong actual;
+        authenticated = crypto_aead_xchacha20poly1305_ietf_decrypt(
+            plaintext.ptr, &actual, null, image[layout.payloadOffset .. $].ptr,
+            layout.payloadLength, aad.ptr, aad.length, image[72 .. 96].ptr,
+            key.ptr) == 0 && actual == plaintext.length;
+    });
+    RecordView[] records;
+    if (!authenticated || parsePayload(plaintext, records) != VaultCoreStatus.ok)
+    {
+        session.clear();
+        return VaultCoreStatus.corruptData;
+    }
+    visitor(plaintext);
+    return VaultCoreStatus.ok;
+}
+
+// Single-method rotation only. Multi-method policies require a separate
+// explicit retained-factor plan; do not silently discard alternatives.
+VaultCoreStatus prepareV2PasswordRotation(
+    scope const(ubyte)[] source, CredentialNamespace ns, VaultSession session,
+    scope ref const SecretBuffer destinationPassword, out ubyte[] candidate) @safe
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    candidate = null;
+    V2Layout layout;
+    if (!inspectV2Framing(source, layout)) return VaultCoreStatus.corruptData;
+    if (layout.methodCount != 1 || destinationPassword.empty)
+        return VaultCoreStatus.invalidInput;
+    ubyte[16] id;
+    id[] = source[32 .. 48];
+    // Use a scoped plaintext copy so no password reference escapes into a
+    // retained delegate. The copy is explicitly wiped on every exit.
+    ubyte[] plain;
+    scope(exit) { if (plain !is null) zero(plain); }
+    auto status = verifyV2SessionPayload(source, ns, session,
+        (scope const(ubyte)[] bytes) @safe { plain = bytes.dup; });
+    if (status != VaultCoreStatus.ok) return status;
+    ubyte[] next;
+    status = createV2PasswordImage(ns, id, destinationPassword, plain, next);
+    if (status != VaultCoreStatus.ok) return status;
+    if (!inspectV2Framing(next, layout) || next[48 .. 64] == source[48 .. 64])
+        return VaultCoreStatus.backendFailure;
+    ubyte[16] method;
+    method[] = next[layout.manifestOffset+4 .. layout.manifestOffset+20];
+    bool equal;
+    status = verifyV2Password(next, ns, method, destinationPassword,
+        (scope const(ubyte)[] bytes) @safe { equal = bytes == plain; });
+    if (status != VaultCoreStatus.ok) return status;
+    if (!equal) return VaultCoreStatus.backendFailure;
+    candidate = next;
+    return VaultCoreStatus.ok;
+}
+
+// Receipt holds authenticated encrypted snapshots only. Equality identifies
+// the prepared transaction, not arbitrary authenticated competing images.
+final class MigrationReceipt
+{
+    private immutable(ubyte)[] original_;
+    private immutable(ubyte)[] destination_;
+    private CredentialNamespace ns_;
+
+    private this(immutable(ubyte)[] original,
+        immutable(ubyte)[] destination, CredentialNamespace ns) @safe
+    {
+        original_ = original;
+        destination_ = destination;
+        ns_ = ns;
+    }
+
+    bool matchesOriginal(scope const(ubyte)[] image, CredentialNamespace ns)
+        const @safe
+    {
+        return ns.serialize() == ns_.serialize() && image == original_;
+    }
+
+    bool matchesDestination(scope const(ubyte)[] image, CredentialNamespace ns)
+        const @safe
+    {
+        return ns.serialize() == ns_.serialize() && image == destination_;
+    }
+}
+
+// Internal one-shot plan. Owns independent encrypted snapshots, never
+// plaintext or passwords. No filesystem operation is authorized by this type.
+final class V1PasswordMigrationPlan
+{
+    private immutable(ubyte)[] source_;
+    private immutable(ubyte)[] target_;
+    private CredentialNamespace namespace_;
+    private bool consumed_;
+    private VaultSession authorizedSession_;
+    private ulong admissionEpoch_;
+
+    private this(immutable(ubyte)[] source, immutable(ubyte)[] target,
+        CredentialNamespace ns, VaultSession session) @safe
+    {
+        source_ = source;
+        target_ = target;
+        namespace_ = ns;
+        authorizedSession_ = session;
+        admissionEpoch_ = session.admissionEpoch;
+    }
+
+    bool matchesSource(scope const(ubyte)[] observed, CredentialNamespace ns)
+        const @safe
+    {
+        return !consumed_ && ns.serialize() == namespace_.serialize() &&
+            observed == source_;
+    }
+
+    bool authorizedBy(VaultSession session) const @safe
+    {
+        return !consumed_ && session !is null &&
+            session is authorizedSession_ && session.unlocked &&
+            session.admissionEpoch == admissionEpoch_;
+    }
+
+    // Retain a receipt before consuming the plan. It cannot authorize a
+    // write or restore an older image.
+    MigrationReceipt receipt() @safe
+    {
+        if (consumed_) return null;
+        return new MigrationReceipt(source_, target_, namespace_);
+    }
+
+    // Must run under the persistence adapter's stable exclusive lock.
+    // Consumes the plan even on conflict. Caller must reconcile an uncertain
+    // write separately, never blindly retry this plan.
+    bool takeCandidate(scope const(ubyte)[] observed, CredentialNamespace ns,
+        VaultSession session, out immutable(ubyte)[] candidate) @safe
+    {
+        candidate = null;
+        if (consumed_) return false;
+        const matches = authorizedBy(session) && matchesSource(observed, ns);
+        consumed_ = true;
+        if (matches) candidate = target_;
+        source_ = null;
+        target_ = null;
+        authorizedSession_ = null;
+        return matches;
+    }
+}
+
+// Legacy envelopes are external to the authoritative v1 image. The
+// caller supplies an explicit inventory; this core cannot discover copies.
+enum LegacyInventoryState : ubyte { unspecified, reviewed }
+enum LegacyRecoveryDisposition : ubyte { unspecified, retain, retire }
+struct LegacyRecoveryMethod
+{
+    // Opaque caller-assigned identifier, not a credential, PIN or key.
+    string identifier;
+    LegacyRecoveryDisposition disposition;
+}
+struct LegacyRecoveryPlan
+{
+    LegacyInventoryState inventory;
+    const(LegacyRecoveryMethod)[] methods;
+
+    // A deliberately named empty-inventory decision, not a default value.
+    static LegacyRecoveryPlan noKnownExternalMethods() @safe
+    {
+        return LegacyRecoveryPlan(LegacyInventoryState.reviewed, null);
+    }
+
+    bool permitsPasswordOnlyTarget() const scope @safe
+    {
+        if (inventory != LegacyInventoryState.reviewed || methods.length > 64)
+            return false;
+        foreach (i, ref method; methods)
+        {
+            if (method.identifier.length == 0 || method.identifier.length > 128 ||
+                method.disposition != LegacyRecoveryDisposition.retire)
+                return false;
+            foreach (c; method.identifier)
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
+                    return false;
+            foreach (j; 0 .. i)
+                if (methods[j].identifier == method.identifier) return false;
+        }
+        return true;
+    }
+}
+
+@("legacy recovery inventory fails closed on unsupported or ambiguous decisions")
+unittest
+{
+    assert(!LegacyRecoveryPlan.init.permitsPasswordOnlyTarget());
+    assert(LegacyRecoveryPlan.noKnownExternalMethods().permitsPasswordOnlyTarget());
+    auto plan = LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.retire)]);
+    assert(plan.permitsPasswordOnlyTarget());
+    assert(!LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.retain)])
+        .permitsPasswordOnlyTarget());
+    assert(!LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.unspecified)])
+        .permitsPasswordOnlyTarget());
+    assert(!LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.retire),
+         LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.retire)])
+        .permitsPasswordOnlyTarget());
+    assert(!LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("", LegacyRecoveryDisposition.retire)])
+        .permitsPasswordOnlyTarget());
+}
+
+// Explicit password-only transition. The caller must attest that all known
+// external methods have been inventoried and authorized for retirement.
+// This does not discover external envelopes or prove recovery usability.
+VaultCoreStatus planV1PasswordMigration(
+    scope const(ubyte)[] source, CredentialNamespace ns,
+    VaultSession sourceSession, scope ref const SecretBuffer destinationPassword,
+    scope const LegacyRecoveryPlan recovery,
+    out V1PasswordMigrationPlan plan) @safe
+{
+    plan = null;
+    if (!recovery.permitsPasswordOnlyTarget())
+        return VaultCoreStatus.invalidInput;
+    if (source.length > maximumVaultImageBytes)
+        return VaultCoreStatus.tooLarge;
+    auto snapshot = source.idup;
+    ubyte[] target;
+    auto status = prepareV1PasswordMigration(snapshot, ns, sourceSession,
+        destinationPassword, target);
+    if (status != VaultCoreStatus.ok) return status;
+    plan = new V1PasswordMigrationPlan(snapshot, target.idup, ns, sourceSession);
+    return VaultCoreStatus.ok;
+}
+
+VaultCoreStatus planV2PasswordRotation(
+    scope const(ubyte)[] source, CredentialNamespace ns,
+    VaultSession session, scope ref const SecretBuffer destinationPassword,
+    out V1PasswordMigrationPlan plan) @safe
+{
+    import credentials.backend.vault.v2_framing :
+        v2HeaderBytes, v2MaxMethods, v2PasswordEntryBytes, v2MaxCipherBytes;
+    plan = null;
+    if (source.length > v2HeaderBytes + 96 +
+        v2MaxMethods * v2PasswordEntryBytes + v2MaxCipherBytes)
+        return VaultCoreStatus.tooLarge;
+    auto snapshot = source.idup;
+    ubyte[] target;
+    auto status = prepareV2PasswordRotation(snapshot, ns, session,
+        destinationPassword, target);
+    if (status != VaultCoreStatus.ok) return status;
+    plan = new V1PasswordMigrationPlan(snapshot, target.idup, ns, session);
+    return VaultCoreStatus.ok;
+}
+
+@("rotation preserves payload and rejects stale sessions")
+unittest
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    auto ns = CredentialNamespace("org.example.rotation");
+    auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "old-rotation-password");
+    auto newPassword = SecretBuffer(cast(const(ubyte)[]) "new-rotation-password");
+    immutable ubyte[] payload = x"504c443101000000000102030405060708090a0b0c0d0e0f040000004100ff42";
+    ubyte[16] id, method;
+    id[] = 1;
+    ubyte[] source;
+    assert(createV2PasswordImage(ns, id, oldPassword, payload, source) == VaultCoreStatus.ok);
+    V2Layout layout;
+    assert(inspectV2Framing(source, layout));
+    method[] = source[layout.manifestOffset+4 .. layout.manifestOffset+20];
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    assert(unlockV2PasswordSession(source, ns, method, oldPassword, session) == VaultCoreStatus.ok);
+    V1PasswordMigrationPlan plan;
+    assert(planV2PasswordRotation(source, ns, session, newPassword, plan) == VaultCoreStatus.ok);
+    immutable(ubyte)[] target;
+    assert(plan.takeCandidate(source, ns, session, target));
+    assert(source[32 .. 48] == target[32 .. 48]);
+    assert(source[48 .. 64] != target[48 .. 64]);
+    bool called;
+    assert(verifyV2SessionPayload(target, ns, session,
+        (scope const(ubyte)[]) @safe { called = true; }) == VaultCoreStatus.locked);
+    assert(!called && !session.unlocked);
+    assert(inspectV2Framing(target, layout));
+    method[] = target[layout.manifestOffset+4 .. layout.manifestOffset+20];
+    assert(unlockV2PasswordSession(target, ns, method, oldPassword, session) == VaultCoreStatus.permissionDenied);
+    assert(unlockV2PasswordSession(target, ns, method, newPassword, session) == VaultCoreStatus.ok);
+    assert(verifyV2SessionPayload(target, ns, session,
+        (scope const(ubyte)[] bytes) @safe { called = bytes == payload; }) == VaultCoreStatus.ok);
+    assert(called);
+}
+
+@("migration authorization is bound to the exact session admission")
+unittest
+{
+    auto ns = CredentialNamespace("org.example.authorization");
+    auto password = SecretBuffer(cast(const(ubyte)[]) "synthetic-authorization");
+    auto session = new VaultSession;
+    auto foreign = new VaultSession;
+    scope(exit) { session.clear(); foreign.clear(); }
+    ubyte[] source;
+    assert(createEmptyVaultImage(ns, password, source) == VaultCoreStatus.ok);
+    assert(unlockVaultSession(source, ns, password, session) == VaultCoreStatus.ok);
+    assert(unlockVaultSession(source, ns, password, foreign) == VaultCoreStatus.ok);
+    V1PasswordMigrationPlan plan;
+    immutable(ubyte)[] candidate;
+    assert(planV1PasswordMigration(source, ns, session, password, LegacyRecoveryPlan.noKnownExternalMethods(), plan) == VaultCoreStatus.ok);
+    assert(plan.authorizedBy(session));
+    assert(!plan.authorizedBy(foreign));
+    assert(!plan.takeCandidate(source, ns, foreign, candidate));
+    assert(candidate is null);
+    assert(!plan.takeCandidate(source, ns, session, candidate));
+    assert(planV1PasswordMigration(source, ns, session, password, LegacyRecoveryPlan.noKnownExternalMethods(), plan) == VaultCoreStatus.ok);
+    session.clear();
+    assert(!plan.authorizedBy(session));
+    assert(unlockVaultSession(source, ns, password, session) == VaultCoreStatus.ok);
+    assert(!plan.authorizedBy(session));
+    assert(!plan.takeCandidate(source, ns, session, candidate));
+    assert(candidate is null);
+}
+
+@("migration plan binds exact source and is consumed on conflict or success")
+unittest
+{
+    auto ns = CredentialNamespace("org.example.plan");
+    auto other = CredentialNamespace("org.example.other");
+    auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "old-plan-password");
+    auto newPassword = SecretBuffer(cast(const(ubyte)[]) "new-plan-password");
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    ubyte[] source;
+    assert(createEmptyVaultImage(ns, oldPassword, source) == VaultCoreStatus.ok);
+    assert(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
+    V1PasswordMigrationPlan plan;
+    assert(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.init, plan)
+        == VaultCoreStatus.invalidInput);
+    assert(plan is null);
+    assert(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.noKnownExternalMethods(), plan)
+        == VaultCoreStatus.ok);
+    assert(plan.matchesSource(source, ns));
+    assert(!plan.matchesSource(source, other));
+    auto changed = source.dup;
+    changed[$-1] ^= 1;
+    immutable(ubyte)[] candidate;
+    assert(!plan.takeCandidate(changed, ns, session, candidate));
+    assert(candidate is null);
+    assert(!plan.takeCandidate(source, ns, session, candidate));
+    assert(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.noKnownExternalMethods(), plan)
+        == VaultCoreStatus.ok);
+    assert(plan.takeCandidate(source, ns, session, candidate));
+    assert(candidate.length > 100);
+    assert(!plan.takeCandidate(source, ns, session, candidate));
+    assert(candidate is null);
+}
+
+@("v1 migration preserves vault identity and complete record bytes")
+unittest
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    auto ns = CredentialNamespace("org.example.migration");
+    auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "old-public-password");
+    auto newPassword = SecretBuffer(cast(const(ubyte)[]) "new-public-password");
+    auto secret = SecretBuffer(cast(const(ubyte)[]) [0x41, 0, 0xff, 0x42]);
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    ubyte[] source, candidate;
+    assert(createEmptyVaultImage(ns, oldPassword, source) == VaultCoreStatus.ok);
+    assert(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
+    string locator;
+    assert(vaultPutUnlocked(source, ns, session, secret, locator) == VaultCoreStatus.ok);
+    auto snapshot = source.dup;
+    HeaderView header;
+    ubyte[] plain;
+    RecordView[] records;
+    scope(exit) { if (plain !is null) zero(plain); }
+    assert(openPayloadUnlocked(source, ns, session, header, plain, records) == VaultCoreStatus.ok);
+    assert(prepareV1PasswordMigration(source, ns, session, newPassword, candidate) == VaultCoreStatus.ok);
+    assert(source == snapshot);
+    assert(session.matchesVault(header.vaultId));
+    V2Layout layout;
+    assert(inspectV2Framing(candidate, layout));
+    assert(candidate[32 .. 48] == header.vaultId[]);
+    ubyte[16] method;
+    method[] = candidate[layout.manifestOffset + 4 .. layout.manifestOffset + 20];
+    bool matched;
+    assert(verifyV2Password(candidate, ns, method, newPassword,
+        (scope const(ubyte)[] bytes) @safe { matched = bytes == plain; }) == VaultCoreStatus.ok);
+    assert(matched);
+    assert(verifyV2Password(candidate, ns, method, oldPassword,
+        (scope const(ubyte)[]) @safe { assert(0); }) == VaultCoreStatus.permissionDenied);
+    auto changed = source.dup;
+    changed[$-1] ^= 1;
+    assert(prepareV1PasswordMigration(changed, ns, session, newPassword, candidate) != VaultCoreStatus.ok);
+    assert(candidate is null);
+    session.clear();
+    assert(prepareV1PasswordMigration(source, ns, session, newPassword, candidate) == VaultCoreStatus.locked);
+    assert(candidate is null);
+}
+
+@("v2 session admission authenticates complete policy before retaining key")
+unittest
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    auto ns = CredentialNamespace("org.example.session");
+    auto password = SecretBuffer(cast(const(ubyte)[]) "public-session-password");
+    auto wrong = SecretBuffer(cast(const(ubyte)[]) "incorrect");
+    immutable ubyte[] payload = x"504c443100000000";
+    ubyte[16] id, generation, method;
+    id[] = 1;
+    ubyte[] image;
+    assert(createV2PasswordImage(ns, id, password, payload, image) == VaultCoreStatus.ok);
+    V2Layout layout;
+    assert(inspectV2Framing(image, layout));
+    generation[] = image[48 .. 64];
+    method[] = image[layout.manifestOffset + 4 .. layout.manifestOffset + 20];
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    assert(unlockV2PasswordSession(image, ns, method, password, session) == VaultCoreStatus.ok);
+    assert(session.matchesV2(id, generation, 1));
+    assert(!session.matchesVault(id));
+    auto changed = image.dup;
+    changed[64] ^= 2;
+    assert(unlockV2PasswordSession(changed, ns, method, password, session) != VaultCoreStatus.ok);
+    assert(!session.unlocked);
+    assert(unlockV2PasswordSession(image, ns, method, password, session) == VaultCoreStatus.ok);
+    assert(unlockV2PasswordSession(image, ns, method, wrong, session) == VaultCoreStatus.permissionDenied);
+    assert(!session.unlocked);
 }
 
 @("v2 independent authenticated vector and full policy validation")
