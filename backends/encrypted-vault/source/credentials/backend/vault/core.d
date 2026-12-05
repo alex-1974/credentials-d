@@ -1477,17 +1477,81 @@ final class V1PasswordMigrationPlan
     }
 }
 
+// Legacy envelopes are external to the authoritative v1 image. The
+// caller supplies an explicit inventory; this core cannot discover copies.
+enum LegacyInventoryState : ubyte { unspecified, reviewed }
+enum LegacyRecoveryDisposition : ubyte { unspecified, retain, retire }
+struct LegacyRecoveryMethod
+{
+    // Opaque caller-assigned identifier, not a credential, PIN or key.
+    string identifier;
+    LegacyRecoveryDisposition disposition;
+}
+struct LegacyRecoveryPlan
+{
+    LegacyInventoryState inventory;
+    const(LegacyRecoveryMethod)[] methods;
+
+    // A deliberately named empty-inventory decision, not a default value.
+    static LegacyRecoveryPlan noKnownExternalMethods() @safe
+    {
+        return LegacyRecoveryPlan(LegacyInventoryState.reviewed, null);
+    }
+
+    bool permitsPasswordOnlyTarget() const @safe
+    {
+        if (inventory != LegacyInventoryState.reviewed || methods.length > 64)
+            return false;
+        foreach (i, ref method; methods)
+        {
+            if (method.identifier.length == 0 || method.identifier.length > 128 ||
+                method.disposition != LegacyRecoveryDisposition.retire)
+                return false;
+            foreach (c; method.identifier)
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
+                    return false;
+            foreach (j; 0 .. i)
+                if (methods[j].identifier == method.identifier) return false;
+        }
+        return true;
+    }
+}
+
+@("legacy recovery inventory fails closed on unsupported or ambiguous decisions")
+unittest
+{
+    assert(!LegacyRecoveryPlan.init.permitsPasswordOnlyTarget());
+    assert(LegacyRecoveryPlan.noKnownExternalMethods().permitsPasswordOnlyTarget());
+    auto plan = LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.retire)]);
+    assert(plan.permitsPasswordOnlyTarget());
+    assert(!LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.retain)])
+        .permitsPasswordOnlyTarget());
+    assert(!LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.unspecified)])
+        .permitsPasswordOnlyTarget());
+    assert(!LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.retire),
+         LegacyRecoveryMethod("hardware-a", LegacyRecoveryDisposition.retire)])
+        .permitsPasswordOnlyTarget());
+    assert(!LegacyRecoveryPlan(LegacyInventoryState.reviewed,
+        [LegacyRecoveryMethod("", LegacyRecoveryDisposition.retire)])
+        .permitsPasswordOnlyTarget());
+}
+
 // Explicit password-only transition. The caller must attest that all known
 // external methods have been inventoried and authorized for retirement.
 // This does not discover external envelopes or prove recovery usability.
 VaultCoreStatus planV1PasswordMigration(
     scope const(ubyte)[] source, CredentialNamespace ns,
     VaultSession sourceSession, scope ref const SecretBuffer destinationPassword,
-    bool externalMethodsRetirementAuthorized,
+    scope const LegacyRecoveryPlan recovery,
     out V1PasswordMigrationPlan plan) @safe
 {
     plan = null;
-    if (!externalMethodsRetirementAuthorized)
+    if (!recovery.permitsPasswordOnlyTarget())
         return VaultCoreStatus.invalidInput;
     if (source.length > maximumVaultImageBytes)
         return VaultCoreStatus.tooLarge;
@@ -1571,13 +1635,13 @@ unittest
     assert(unlockVaultSession(source, ns, password, foreign) == VaultCoreStatus.ok);
     V1PasswordMigrationPlan plan;
     immutable(ubyte)[] candidate;
-    assert(planV1PasswordMigration(source, ns, session, password, true, plan) == VaultCoreStatus.ok);
+    assert(planV1PasswordMigration(source, ns, session, password, LegacyRecoveryPlan.noKnownExternalMethods(), plan) == VaultCoreStatus.ok);
     assert(plan.authorizedBy(session));
     assert(!plan.authorizedBy(foreign));
     assert(!plan.takeCandidate(source, ns, foreign, candidate));
     assert(candidate is null);
     assert(!plan.takeCandidate(source, ns, session, candidate));
-    assert(planV1PasswordMigration(source, ns, session, password, true, plan) == VaultCoreStatus.ok);
+    assert(planV1PasswordMigration(source, ns, session, password, LegacyRecoveryPlan.noKnownExternalMethods(), plan) == VaultCoreStatus.ok);
     session.clear();
     assert(!plan.authorizedBy(session));
     assert(unlockVaultSession(source, ns, password, session) == VaultCoreStatus.ok);
@@ -1599,10 +1663,10 @@ unittest
     assert(createEmptyVaultImage(ns, oldPassword, source) == VaultCoreStatus.ok);
     assert(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
     V1PasswordMigrationPlan plan;
-    assert(planV1PasswordMigration(source, ns, session, newPassword, false, plan)
+    assert(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.init, plan)
         == VaultCoreStatus.invalidInput);
     assert(plan is null);
-    assert(planV1PasswordMigration(source, ns, session, newPassword, true, plan)
+    assert(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.noKnownExternalMethods(), plan)
         == VaultCoreStatus.ok);
     assert(plan.matchesSource(source, ns));
     assert(!plan.matchesSource(source, other));
@@ -1612,7 +1676,7 @@ unittest
     assert(!plan.takeCandidate(changed, ns, session, candidate));
     assert(candidate is null);
     assert(!plan.takeCandidate(source, ns, session, candidate));
-    assert(planV1PasswordMigration(source, ns, session, newPassword, true, plan)
+    assert(planV1PasswordMigration(source, ns, session, newPassword, LegacyRecoveryPlan.noKnownExternalMethods(), plan)
         == VaultCoreStatus.ok);
     assert(plan.takeCandidate(source, ns, session, candidate));
     assert(candidate.length > 100);
