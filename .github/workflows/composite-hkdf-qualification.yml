@@ -68,3 +68,20 @@ jobs:
             diff -u "$work/expected.txt" "$work/actual-d-$mode.txt"
             echo "Composite D FFI $mode reference equality PASS"
           done
+      - name: Composite manifest structural qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/composite-hkdf"
+          python3 tests/composite-kdf-vectors/manifest.py > "$work/manifest.json"
+          python3 tests/composite-kdf-vectors/manifest.py > "$work/manifest-repeat.json"
+          cmp "$work/manifest.json" "$work/manifest-repeat.json"
+          sha256sum "$work/manifest.json"
+          for mode in debug release; do
+            flags=(-preview=dip1000)
+            if [[ "$mode" == release ]]; then
+              flags+=(-O -release)
+            fi
+            "$DC" "${flags[@]}" -of="$work/manifest-$mode" qualification/composite-hkdf/manifest.d
+            "$work/manifest-$mode" "$work/manifest.json"
+          done
