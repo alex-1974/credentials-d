@@ -32,8 +32,8 @@ byte: ASCII FIDOVLT1 (8), u16 version=1, u8 policy (1=UP without UV,
 length, RP ASCII bytes (1..253), opaque credential ID (1..1024).
 Binding length 18..1293; complete entry length 212..1487.
 Reuse existing lowercase DNS-like RP grammar and exact namespace-derived
-RP mapping; the latter must be checked against the public facade before
-format admission. No runtime path, PIN, user name or secret material.
+RP mapping: the existing security_key.d facade passes vault.credentialNamespace.serialize()
+unchanged. Require byte-for-byte RP equality with the canonical namespace. No runtime path, PIN, user name or secret material.
 The encrypted-vault structural parser must not gain a libfido2 dependency:
 validate canonical bytes independently of hardware operations and qualify
 compatibility against the existing serializer. The HKDF info policy is the
