@@ -472,7 +472,8 @@ VaultFileStatus replaceVaultImage(
 }
 
 private VaultFileStatus replaceBoundedVaultImage(
-    string vaultPath, scope const(ubyte)[] image, size_t maxBytes
+    string vaultPath, scope const(ubyte)[] image, size_t maxBytes,
+    MigrationFault fault = MigrationFault.none
 ) @trusted
 {
     auto status = verifyPrivateParent(vaultPath);
@@ -494,10 +495,14 @@ private VaultFileStatus replaceBoundedVaultImage(
             unlink(tempZ);
     }
 
+    if (fault == MigrationFault.beforeRename)
+        return VaultFileStatus.ioFailure;
     if (rename(tempZ, pathZ) != 0)
         return errnoStatus(errno);
 
     renamed = true;
+    if (fault == MigrationFault.afterRename)
+        return VaultFileStatus.commitUncertain;
 
     status = syncParent(vaultPath);
     if (status != VaultFileStatus.ok)
@@ -509,6 +514,10 @@ private VaultFileStatus replaceBoundedVaultImage(
 
 // Internal migration commit only. The public v1 adapter must not call this
 // until v2 reopen, recovery policy and operation dispatch are qualified.
+// Internal deterministic qualification points. These simulate returned
+// failures, not power loss, kernel crashes or actual fsync failures.
+enum MigrationFault { none, beforeRename, afterRename }
+
 enum MigrationCommitStatus
 {
     ok,
@@ -520,7 +529,8 @@ enum MigrationCommitStatus
 
 MigrationCommitStatus commitPreparedMigration(
     string path, CredentialNamespace ns, V1PasswordMigrationPlan plan,
-    VaultSession session, out VaultFileStatus fileStatus
+    VaultSession session, out VaultFileStatus fileStatus,
+    MigrationFault fault = MigrationFault.none
 ) @safe
 {
     fileStatus = VaultFileStatus.ok;
@@ -548,7 +558,7 @@ MigrationCommitStatus commitPreparedMigration(
     // Once a commit is attempted, require fresh authentication regardless
     // of outcome. This also covers errors before rename conservatively.
     scope(exit) session.clear();
-    fileStatus = replaceBoundedVaultImage(path, target, maximumV2FileBytes);
+    fileStatus = replaceBoundedVaultImage(path, target, maximumV2FileBytes, fault);
     if (fileStatus == VaultFileStatus.commitUncertain)
         return MigrationCommitStatus.outcomeUnknown;
     if (fileStatus != VaultFileStatus.ok)
@@ -580,4 +590,11 @@ VaultCoreStatus reopenV2PasswordFile(string path, CredentialNamespace ns,
     ubyte[16] method;
     method[] = image[layout.manifestOffset+4 .. layout.manifestOffset+20];
     return unlockV2PasswordSession(image, ns, method, password, session);
+}
+
+// Internal bounded read for transaction qualification and v2 operations.
+// Caller holds the stable lock.
+VaultFileStatus readCandidateVaultImage(string path, out ubyte[] image) @safe
+{
+    return readBoundedVaultImage(path, maximumV2FileBytes, image);
 }
