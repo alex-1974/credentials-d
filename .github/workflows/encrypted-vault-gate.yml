@@ -78,6 +78,22 @@ jobs:
           dub run --root=tests/vault-v2-transactions --compiler="$DC" --build=debug --force -- "$work/debug"
           dub run --root=tests/vault-v2-transactions --compiler="$DC" --build=release --force -- "$work/release"
 
+      - name: Candidate v2 abrupt process exit qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir "$work/debug" "$work/release"
+          case "${{ matrix.compiler }}" in
+            dmd-*) flag="-version=VaultTransactionQualification" ;;
+            ldc-*) flag="-d-version=VaultTransactionQualification" ;;
+            *) exit 1 ;;
+          esac
+          DFLAGS="$flag" timeout 180s dub run --root=tests/vault-v2-transactions --compiler="$DC" --build=debug --force -- "$work/debug"
+          DFLAGS="$flag" timeout 180s dub run --root=tests/vault-v2-transactions --compiler="$DC" --build=release --force -- "$work/release"
+
       - name: Encrypted-vault subpackage tests
         shell: bash
         run: |
