@@ -1516,7 +1516,7 @@ VaultCoreStatus planV2PasswordRotation(
     auto status = prepareV2PasswordRotation(snapshot, ns, session,
         destinationPassword, target);
     if (status != VaultCoreStatus.ok) return status;
-    plan = new V1PasswordMigrationPlan(snapshot, target.idup, ns);
+    plan = new V1PasswordMigrationPlan(snapshot, target.idup, ns, session);
     return VaultCoreStatus.ok;
 }
 
