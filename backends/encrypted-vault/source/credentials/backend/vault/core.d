@@ -1424,13 +1424,17 @@ final class V1PasswordMigrationPlan
     private immutable(ubyte)[] target_;
     private CredentialNamespace namespace_;
     private bool consumed_;
+    private VaultSession authorizedSession_;
+    private ulong admissionEpoch_;
 
     private this(immutable(ubyte)[] source, immutable(ubyte)[] target,
-        CredentialNamespace ns) @safe
+        CredentialNamespace ns, VaultSession session) @safe
     {
         source_ = source;
         target_ = target;
         namespace_ = ns;
+        authorizedSession_ = session;
+        admissionEpoch_ = session.admissionEpoch;
     }
 
     bool matchesSource(scope const(ubyte)[] observed, CredentialNamespace ns)
@@ -1438,6 +1442,13 @@ final class V1PasswordMigrationPlan
     {
         return !consumed_ && ns.serialize() == namespace_.serialize() &&
             observed == source_;
+    }
+
+    bool authorizedBy(VaultSession session) const @safe
+    {
+        return !consumed_ && session !is null &&
+            session is authorizedSession_ && session.unlocked &&
+            session.admissionEpoch == admissionEpoch_;
     }
 
     // Retain a receipt before consuming the plan. It cannot authorize a
@@ -1452,15 +1463,16 @@ final class V1PasswordMigrationPlan
     // Consumes the plan even on conflict. Caller must reconcile an uncertain
     // write separately, never blindly retry this plan.
     bool takeCandidate(scope const(ubyte)[] observed, CredentialNamespace ns,
-        out immutable(ubyte)[] candidate) @safe
+        VaultSession session, out immutable(ubyte)[] candidate) @safe
     {
         candidate = null;
         if (consumed_) return false;
-        const matches = matchesSource(observed, ns);
+        const matches = authorizedBy(session) && matchesSource(observed, ns);
         consumed_ = true;
         if (matches) candidate = target_;
         source_ = null;
         target_ = null;
+        authorizedSession_ = null;
         return matches;
     }
 }
@@ -1484,7 +1496,7 @@ VaultCoreStatus planV1PasswordMigration(
     auto status = prepareV1PasswordMigration(snapshot, ns, sourceSession,
         destinationPassword, target);
     if (status != VaultCoreStatus.ok) return status;
-    plan = new V1PasswordMigrationPlan(snapshot, target.idup, ns);
+    plan = new V1PasswordMigrationPlan(snapshot, target.idup, ns, sourceSession);
     return VaultCoreStatus.ok;
 }
 
@@ -1529,7 +1541,7 @@ unittest
     V1PasswordMigrationPlan plan;
     assert(planV2PasswordRotation(source, ns, session, newPassword, plan) == VaultCoreStatus.ok);
     immutable(ubyte)[] target;
-    assert(plan.takeCandidate(source, ns, target));
+    assert(plan.takeCandidate(source, ns, session, target));
     assert(source[32 .. 48] == target[32 .. 48]);
     assert(source[48 .. 64] != target[48 .. 64]);
     bool called;
@@ -1543,6 +1555,35 @@ unittest
     assert(verifyV2SessionPayload(target, ns, session,
         (scope const(ubyte)[] bytes) @safe { called = bytes == payload; }) == VaultCoreStatus.ok);
     assert(called);
+}
+
+@("migration authorization is bound to the exact session admission")
+unittest
+{
+    auto ns = CredentialNamespace("org.example.authorization");
+    auto password = SecretBuffer(cast(const(ubyte)[]) "synthetic-authorization");
+    auto session = new VaultSession;
+    auto foreign = new VaultSession;
+    scope(exit) { session.clear(); foreign.clear(); }
+    ubyte[] source;
+    assert(createEmptyVaultImage(ns, password, source) == VaultCoreStatus.ok);
+    assert(unlockVaultSession(source, ns, password, session) == VaultCoreStatus.ok);
+    assert(unlockVaultSession(source, ns, password, foreign) == VaultCoreStatus.ok);
+    V1PasswordMigrationPlan plan;
+    immutable(ubyte)[] candidate;
+    assert(planV1PasswordMigration(source, ns, session, password, true, plan) == VaultCoreStatus.ok);
+    assert(plan.authorizedBy(session));
+    assert(!plan.authorizedBy(foreign));
+    assert(!plan.takeCandidate(source, ns, foreign, candidate));
+    assert(candidate is null);
+    assert(!plan.takeCandidate(source, ns, session, candidate));
+    assert(planV1PasswordMigration(source, ns, session, password, true, plan) == VaultCoreStatus.ok);
+    session.clear();
+    assert(!plan.authorizedBy(session));
+    assert(unlockVaultSession(source, ns, password, session) == VaultCoreStatus.ok);
+    assert(!plan.authorizedBy(session));
+    assert(!plan.takeCandidate(source, ns, session, candidate));
+    assert(candidate is null);
 }
 
 @("migration plan binds exact source and is consumed on conflict or success")
@@ -1568,14 +1609,14 @@ unittest
     auto changed = source.dup;
     changed[$-1] ^= 1;
     immutable(ubyte)[] candidate;
-    assert(!plan.takeCandidate(changed, ns, candidate));
+    assert(!plan.takeCandidate(changed, ns, session, candidate));
     assert(candidate is null);
-    assert(!plan.takeCandidate(source, ns, candidate));
+    assert(!plan.takeCandidate(source, ns, session, candidate));
     assert(planV1PasswordMigration(source, ns, session, newPassword, true, plan)
         == VaultCoreStatus.ok);
-    assert(plan.takeCandidate(source, ns, candidate));
+    assert(plan.takeCandidate(source, ns, session, candidate));
     assert(candidate.length > 100);
-    assert(!plan.takeCandidate(source, ns, candidate));
+    assert(!plan.takeCandidate(source, ns, session, candidate));
     assert(candidate is null);
 }
 
