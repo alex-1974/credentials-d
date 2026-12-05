@@ -93,7 +93,7 @@ jobs:
           python3 tests/composite-kdf-vectors/authenticated.py > "$work/authenticated.json"
           python3 tests/composite-kdf-vectors/authenticated.py > "$work/authenticated-repeat.json"
           cmp "$work/authenticated.json" "$work/authenticated-repeat.json"
-          sha256sum "$work/authenticated.json"
+          (cd "$work" && sha256sum -c "$GITHUB_WORKSPACE/tests/composite-kdf-vectors/authenticated.sha256")
           for mode in debug release; do
             flags=(-preview=dip1000)
             if [[ "$mode" == release ]]; then
