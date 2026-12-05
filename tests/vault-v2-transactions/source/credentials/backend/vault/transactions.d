@@ -38,6 +38,8 @@ void main(string[] args)
         }
         V1PasswordMigrationPlan plan;
         enforce(planV1PasswordMigration(source, ns, session, newPassword, true, plan) == VaultCoreStatus.ok);
+        auto receipt = plan.receipt();
+        enforce(receipt !is null);
         VaultFileStatus fs;
         auto outcome = commitPreparedMigration(path, ns, plan, session, fs, fault);
         enforce(!session.unlocked);
@@ -47,6 +49,15 @@ void main(string[] args)
             enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
             enforce(readCandidateVaultImage(path, observed) == VaultFileStatus.ok);
         }
+        VaultCoreStatus cs;
+        auto reconciled = reconcileMigration(path, ns, receipt, oldPassword, newPassword, fs, cs);
+        enforce(reconciled == (fault == MigrationFault.beforeRename ?
+            MigrationReconcileStatus.originalConfirmed : MigrationReconcileStatus.destinationConfirmed));
+        auto wrong = SecretBuffer(cast(const(ubyte)[]) "incorrect synthetic password");
+        enforce(reconcileMigration(path, ns, receipt, wrong, wrong, fs, cs)
+            == MigrationReconcileStatus.authenticationFailed);
+        enforce(plan.receipt() is null);
+        writeln("migration receipt reconciliation PASS: ", fault);
         if (fault == MigrationFault.beforeRename)
         {
             enforce(outcome == MigrationCommitStatus.fileFailure);
@@ -81,6 +92,7 @@ void main(string[] args)
         enforce(encoded[] == locator);
         enforce(reopenV2PasswordFile(path, ns, newPassword, stale, fs) == VaultCoreStatus.ok);
         enforce(planV2PasswordRotation(observed, ns, session, rotatedPassword, plan) == VaultCoreStatus.ok);
+        auto rotationReceipt = plan.receipt();
         enforce(commitPreparedMigration(path, ns, plan, session, fs) == MigrationCommitStatus.ok);
         enforce(!session.unlocked);
         ubyte[] rotated;
@@ -89,6 +101,10 @@ void main(string[] args)
             enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
             enforce(readCandidateVaultImage(path, rotated) == VaultFileStatus.ok);
         }
+        enforce(reconcileMigration(path, ns, rotationReceipt, newPassword, rotatedPassword, fs, cs)
+            == MigrationReconcileStatus.destinationConfirmed);
+        enforce(reconcileMigration(path, ns, receipt, oldPassword, newPassword, fs, cs)
+            == MigrationReconcileStatus.differentImage);
         enforce(rotated[32 .. 48] == observed[32 .. 48]);
         enforce(rotated[48 .. 64] != observed[48 .. 64]);
         bool called;
