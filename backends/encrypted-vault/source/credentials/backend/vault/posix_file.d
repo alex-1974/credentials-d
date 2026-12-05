@@ -495,12 +495,28 @@ private VaultFileStatus replaceBoundedVaultImage(
             unlink(tempZ);
     }
 
+    version (VaultTransactionQualification)
+    {
+        if (fault == MigrationFault.crashBeforeRename)
+        {
+            import core.sys.posix.unistd : _exit;
+            _exit(91);
+        }
+    }
     if (fault == MigrationFault.beforeRename)
         return VaultFileStatus.ioFailure;
     if (rename(tempZ, pathZ) != 0)
         return errnoStatus(errno);
 
     renamed = true;
+    version (VaultTransactionQualification)
+    {
+        if (fault == MigrationFault.crashAfterRename)
+        {
+            import core.sys.posix.unistd : _exit;
+            _exit(92);
+        }
+    }
     if (fault == MigrationFault.afterRename)
         return VaultFileStatus.commitUncertain;
 
@@ -516,7 +532,12 @@ private VaultFileStatus replaceBoundedVaultImage(
 // until v2 reopen, recovery policy and operation dispatch are qualified.
 // Internal deterministic qualification points. These simulate returned
 // failures, not power loss, kernel crashes or actual fsync failures.
-enum MigrationFault { none, beforeRename, afterRename }
+enum MigrationFault
+{
+    none, beforeRename, afterRename,
+    // Only the qualification build admits process termination.
+    crashBeforeRename, crashAfterRename
+}
 
 enum MigrationCommitStatus
 {
@@ -534,6 +555,13 @@ MigrationCommitStatus commitPreparedMigration(
 ) @safe
 {
     fileStatus = VaultFileStatus.ok;
+    version (VaultTransactionQualification) {}
+    else
+    {
+        if (fault == MigrationFault.crashBeforeRename ||
+            fault == MigrationFault.crashAfterRename)
+            return MigrationCommitStatus.invalidInput;
+    }
     if (path.length == 0 || !ns.valid || plan is null || session is null ||
         !session.unlocked)
         return MigrationCommitStatus.invalidInput;
