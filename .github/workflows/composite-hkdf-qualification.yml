@@ -8,9 +8,17 @@ permissions:
 jobs:
   native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [dmd-2.111.0, ldc-1.41.0]
     steps:
       - uses: actions/checkout@v7
+      - name: Install D compiler
+        uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ${{ matrix.compiler }}
       - name: Install signature verifier
         run: sudo apt-get update && sudo apt-get install -y minisign
       - name: Verify and build isolated upstream point release
@@ -44,3 +52,19 @@ jobs:
           "$work/native" "$work/info.bin" > "$work/actual.txt"
           diff -u "$work/expected.txt" "$work/actual.txt"
           echo "Composite native HKDF reference equality PASS"
+      - name: Compare scoped D FFI in debug and release
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/composite-hkdf"
+          "$DC" --version
+          for mode in debug release; do
+            flags=(-preview=dip1000)
+            if [[ "$mode" == release ]]; then
+              flags+=(-O -release)
+            fi
+            "$DC" "${flags[@]}" -of="$work/native-d-$mode" qualification/composite-hkdf/native.d "-L$work/install/lib/libsodium.a" -L-lpthread
+            "$work/native-d-$mode" "$work/info.bin" > "$work/actual-d-$mode.txt"
+            diff -u "$work/expected.txt" "$work/actual-d-$mode.txt"
+            echo "Composite D FFI $mode reference equality PASS"
+          done
