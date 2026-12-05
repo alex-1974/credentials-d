@@ -548,7 +548,7 @@ MigrationCommitStatus commitPreparedMigration(
     if (fileStatus != VaultFileStatus.ok)
         return MigrationCommitStatus.fileFailure;
     immutable(ubyte)[] target;
-    if (!plan.takeCandidate(observed, ns, target))
+    if (!plan.takeCandidate(observed, ns, session, target))
     {
         session.clear();
         return MigrationCommitStatus.conflict;
