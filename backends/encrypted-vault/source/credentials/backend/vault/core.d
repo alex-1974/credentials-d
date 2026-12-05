@@ -1298,6 +1298,95 @@ VaultCoreStatus prepareV1PasswordMigration(
     return VaultCoreStatus.ok;
 }
 
+// Revalidate the authoritative image on every v2 session access.
+VaultCoreStatus verifyV2SessionPayload(
+    scope const(ubyte)[] image, CredentialNamespace ns,
+    VaultSession session, scope SecretCallback visitor) @safe
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    import credentials.backend.vault.v2_encoding : buildV2PayloadAAD;
+    if (session is null || !session.unlocked) return VaultCoreStatus.locked;
+    if (visitor is null || !ns.valid) return VaultCoreStatus.invalidInput;
+    V2Layout layout;
+    if (!inspectV2Framing(image, layout) ||
+        image[100 .. layout.manifestOffset] != cast(const(ubyte)[])ns.serialize())
+    {
+        session.clear();
+        return VaultCoreStatus.corruptData;
+    }
+    ubyte[16] id, generation;
+    id[] = image[32 .. 48];
+    generation[] = image[48 .. 64];
+    ulong revision;
+    foreach (i; 0 .. 8) revision |= cast(ulong)image[64+i] << (8*i);
+    if (!session.matchesV2(id, generation, revision))
+    {
+        session.clear();
+        return VaultCoreStatus.locked;
+    }
+    ubyte[] aad;
+    if (!buildV2PayloadAAD(image, aad))
+    {
+        session.clear();
+        return VaultCoreStatus.corruptData;
+    }
+    auto plaintext = new ubyte[layout.payloadLength - aeadTagBytes];
+    scope(exit) zero(plaintext);
+    bool authenticated;
+    session.withKey((scope const(ubyte)[] key) @trusted {
+        ulong actual;
+        authenticated = crypto_aead_xchacha20poly1305_ietf_decrypt(
+            plaintext.ptr, &actual, null, image[layout.payloadOffset .. $].ptr,
+            layout.payloadLength, aad.ptr, aad.length, image[72 .. 96].ptr,
+            key.ptr) == 0 && actual == plaintext.length;
+    });
+    RecordView[] records;
+    if (!authenticated || parsePayload(plaintext, records) != VaultCoreStatus.ok)
+    {
+        session.clear();
+        return VaultCoreStatus.corruptData;
+    }
+    visitor(plaintext);
+    return VaultCoreStatus.ok;
+}
+
+// Single-method rotation only. Multi-method policies require a separate
+// explicit retained-factor plan; do not silently discard alternatives.
+VaultCoreStatus prepareV2PasswordRotation(
+    scope const(ubyte)[] source, CredentialNamespace ns, VaultSession session,
+    scope ref const SecretBuffer destinationPassword, out ubyte[] candidate) @safe
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    candidate = null;
+    V2Layout layout;
+    if (!inspectV2Framing(source, layout)) return VaultCoreStatus.corruptData;
+    if (layout.methodCount != 1 || destinationPassword.empty)
+        return VaultCoreStatus.invalidInput;
+    ubyte[16] id;
+    id[] = source[32 .. 48];
+    // Use a scoped plaintext copy so no password reference escapes into a
+    // retained delegate. The copy is explicitly wiped on every exit.
+    ubyte[] plain;
+    scope(exit) { if (plain !is null) zero(plain); }
+    auto status = verifyV2SessionPayload(source, ns, session,
+        (scope const(ubyte)[] bytes) @safe { plain = bytes.dup; });
+    if (status != VaultCoreStatus.ok) return status;
+    ubyte[] next;
+    status = createV2PasswordImage(ns, id, destinationPassword, plain, next);
+    if (status != VaultCoreStatus.ok) return status;
+    if (!inspectV2Framing(next, layout) || next[48 .. 64] == source[48 .. 64])
+        return VaultCoreStatus.backendFailure;
+    ubyte[16] method;
+    method[] = next[layout.manifestOffset+4 .. layout.manifestOffset+20];
+    bool equal;
+    status = verifyV2Password(next, ns, method, destinationPassword,
+        (scope const(ubyte)[] bytes) @safe { equal = bytes == plain; });
+    if (status != VaultCoreStatus.ok) return status;
+    if (!equal) return VaultCoreStatus.backendFailure;
+    candidate = next;
+    return VaultCoreStatus.ok;
+}
+
 // Internal one-shot plan. Owns independent encrypted snapshots, never
 // plaintext or passwords. No filesystem operation is authorized by this type.
 final class V1PasswordMigrationPlan
