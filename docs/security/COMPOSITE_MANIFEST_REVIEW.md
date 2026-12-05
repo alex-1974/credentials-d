@@ -26,13 +26,18 @@ HKDF extraction salt 32, hardware binding length u16, exactly that many
 binding bytes, and wrapped key 48. Total length = 194 + binding length.
 All integer fields unsigned little-endian. No padding or trailing data.
 
-Candidate hardware binding: u16 RP length, canonical lowercase ASCII RP ID
-(1..253 bytes), u16 credential ID length, opaque credential ID (1..1024
-bytes), u16 policy (1=UP with UV absent, 2=UP plus verified UV).
-Total binding length 8..1283 bytes. RP ID must match the existing
-namespace-derived RP mapping exactly; verify mapping and existing binding
-limits against implementation before finalizing. No runtime path, PIN,
-user name or secret material. Reject unknown policy or invalid grammar.
+Reuse the existing canonical Fido2VaultBinding v1 serialization byte for
+byte: ASCII FIDOVLT1 (8), u16 version=1, u8 policy (1=UP without UV,
+2=UP plus verified UV), u8 reserved=0, u16 RP length, u16 credential ID
+length, RP ASCII bytes (1..253), opaque credential ID (1..1024).
+Binding length 18..1293; complete entry length 212..1487.
+Reuse existing lowercase DNS-like RP grammar and exact namespace-derived
+RP mapping; the latter must be checked against the public facade before
+format admission. No runtime path, PIN, user name or secret material.
+The encrypted-vault structural parser must not gain a libfido2 dependency:
+validate canonical bytes independently of hardware operations and qualify
+compatibility against the existing serializer. The HKDF info policy is the
+zero-extended u8 binding policy encoded as u16; disagreement is invalid.
 Device output must match the requested credential and UP/UV domain and
 contain exactly 32 bytes. No fallback or automatic second prompt.
 
