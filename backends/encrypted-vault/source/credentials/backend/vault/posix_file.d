@@ -50,7 +50,7 @@ import core.sys.posix.unistd :
     read,
     unlink,
     write;
-import credentials.backend.vault.core : maximumVaultImageBytes, V1PasswordMigrationPlan, VaultCoreStatus, unlockV2PasswordSession;
+import credentials.backend.vault.core : maximumVaultImageBytes, V1PasswordMigrationPlan, MigrationReceipt, VaultCoreStatus, unlockV2PasswordSession, unlockVaultSession;
 import credentials.secret : SecretBuffer;
 import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
 import credentials.backend.vault.session : VaultSession;
@@ -597,4 +597,70 @@ VaultCoreStatus reopenV2PasswordFile(string path, CredentialNamespace ns,
 VaultFileStatus readCandidateVaultImage(string path, out ubyte[] image) @safe
 {
     return readBoundedVaultImage(path, maximumV2FileBytes, image);
+}
+
+// Reconciliation is observational, never a retry of the original write.
+// A differing image is deliberately not called an authenticated conflict:
+// the receipt cannot identify or authorize arbitrary competing images.
+enum MigrationReconcileStatus
+{
+    originalConfirmed,
+    destinationConfirmed,
+    differentImage,
+    authenticationFailed,
+    outcomeUnknown,
+    invalidInput
+}
+
+MigrationReconcileStatus reconcileMigration(
+    string path, CredentialNamespace ns, MigrationReceipt receipt,
+    scope ref const SecretBuffer originalPassword,
+    scope ref const SecretBuffer destinationPassword,
+    out VaultFileStatus fileStatus, out VaultCoreStatus coreStatus) @safe
+{
+    fileStatus = VaultFileStatus.ok;
+    coreStatus = VaultCoreStatus.ok;
+    if (path.length == 0 || !ns.valid || receipt is null)
+        return MigrationReconcileStatus.invalidInput;
+    foreach (c; path)
+        if (c == '\0') return MigrationReconcileStatus.invalidInput;
+    VaultFileLock lock;
+    fileStatus = acquireVaultFileLock(path, lock);
+    if (fileStatus != VaultFileStatus.ok)
+        return MigrationReconcileStatus.outcomeUnknown;
+    ubyte[] observed;
+    fileStatus = readBoundedVaultImage(path, maximumV2FileBytes, observed);
+    if (fileStatus != VaultFileStatus.ok)
+        return MigrationReconcileStatus.outcomeUnknown;
+    const original = receipt.matchesOriginal(observed, ns);
+    const destination = receipt.matchesDestination(observed, ns);
+    if (!original && !destination)
+        return MigrationReconcileStatus.differentImage;
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    V2Layout layout;
+    if (inspectV2Framing(observed, layout))
+    {
+        if (layout.methodCount != 1)
+            return MigrationReconcileStatus.authenticationFailed;
+        ubyte[16] method;
+        method[] = observed[layout.manifestOffset+4 .. layout.manifestOffset+20];
+        if (original)
+            coreStatus = unlockV2PasswordSession(observed, ns, method, originalPassword, session);
+        else
+            coreStatus = unlockV2PasswordSession(observed, ns, method, destinationPassword, session);
+    }
+    else if (original)
+        coreStatus = unlockVaultSession(observed, ns, originalPassword, session);
+    else
+        return MigrationReconcileStatus.authenticationFailed;
+    if (coreStatus != VaultCoreStatus.ok)
+        return MigrationReconcileStatus.authenticationFailed;
+    // The original and prepared target were written via file-sync before
+    // rename. Confirm the currently observed directory entry now.
+    fileStatus = syncParent(path);
+    if (fileStatus != VaultFileStatus.ok)
+        return MigrationReconcileStatus.outcomeUnknown;
+    return original ? MigrationReconcileStatus.originalConfirmed :
+        MigrationReconcileStatus.destinationConfirmed;
 }
