@@ -11,6 +11,11 @@ import std.path : buildPath;
 
 void main(string[] args)
 {
+    if (args.length == 3 && args[1] == "writer")
+    {
+        independentWriter(args[2]);
+        return;
+    }
     enforce(args.length == 2, "usage: vault-v2-transactions private-directory");
     auto ns = CredentialNamespace("org.example.transactions");
     auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "synthetic-old-password");
@@ -149,4 +154,54 @@ void main(string[] args)
         enforce(observed == source);
     }
     writeln("migration cooperative writer conflict PASS");
+
+    // Prepare from the current authenticated source, then launch an
+    // independent process that must acquire the same stable sidecar lock.
+    // No inherited session or raw keys are passed across the process boundary.
+    import std.process : spawnProcess, wait;
+    import std.file : thisExePath;
+    enforce(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
+    enforce(planV1PasswordMigration(source, ns, session, newPassword, true, plan) == VaultCoreStatus.ok);
+    auto receipt = plan.receipt();
+    auto child = spawnProcess([thisExePath(), "writer", path]);
+    enforce(wait(child) == 0, "independent writer failed");
+    ubyte[] updated;
+    {
+        VaultFileLock lock;
+        enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+        enforce(readVaultImage(path, updated) == VaultFileStatus.ok);
+    }
+    enforce(updated != source);
+    enforce(commitPreparedMigration(path, ns, plan, session, fs) == MigrationCommitStatus.conflict);
+    enforce(!session.unlocked);
+    {
+        VaultFileLock lock;
+        ubyte[] observed;
+        enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+        enforce(readVaultImage(path, observed) == VaultFileStatus.ok);
+        enforce(observed == updated);
+    }
+    VaultCoreStatus cs;
+    enforce(reconcileMigration(path, ns, receipt, oldPassword, newPassword, fs, cs)
+        == MigrationReconcileStatus.differentImage);
+    enforce(unlockVaultSession(updated, ns, oldPassword, session) == VaultCoreStatus.ok);
+    writeln("migration independent process writer conflict PASS");
 }
+
+private void independentWriter(string path)
+{
+    auto ns = CredentialNamespace("org.example.transactions");
+    auto password = SecretBuffer(cast(const(ubyte)[]) "synthetic-old-password");
+    auto secret = SecretBuffer(cast(const(ubyte)[]) "independent synthetic writer");
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    VaultFileLock lock;
+    enforce(acquireVaultFileLock(path, lock) == VaultFileStatus.ok);
+    ubyte[] image;
+    enforce(readVaultImage(path, image) == VaultFileStatus.ok);
+    enforce(unlockVaultSession(image, ns, password, session) == VaultCoreStatus.ok);
+    string locator;
+    enforce(vaultPutUnlocked(image, ns, session, secret, locator) == VaultCoreStatus.ok);
+    enforce(replaceVaultImage(path, image) == VaultFileStatus.ok);
+}
+
