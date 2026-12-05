@@ -50,7 +50,9 @@ import core.sys.posix.unistd :
     read,
     unlink,
     write;
-import credentials.backend.vault.core : maximumVaultImageBytes, V1PasswordMigrationPlan;
+import credentials.backend.vault.core : maximumVaultImageBytes, V1PasswordMigrationPlan, VaultCoreStatus, unlockV2PasswordSession;
+import credentials.secret : SecretBuffer;
+import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
 import credentials.backend.vault.session : VaultSession;
 import credentials.namespace : CredentialNamespace;
 import credentials.backend.vault.v2_framing : v2HeaderBytes, v2MaxMethods, v2PasswordEntryBytes, v2MaxCipherBytes;
@@ -314,6 +316,15 @@ VaultFileStatus readVaultImage(
     out ubyte[] image
 ) @trusted
 {
+    return readBoundedVaultImage(vaultPath, maximumVaultImageBytes, image);
+}
+
+enum size_t maximumV2FileBytes = v2HeaderBytes + 96 +
+    v2MaxMethods * v2PasswordEntryBytes + v2MaxCipherBytes;
+
+private VaultFileStatus readBoundedVaultImage(string vaultPath, size_t maxBytes,
+    out ubyte[] image) @trusted
+{
     image = null;
 
     const pathZ = toStringz(vaultPath);
@@ -342,7 +353,7 @@ VaultFileStatus readVaultImage(
     if (size == 0)
         return VaultFileStatus.unsafeState;
 
-    if (size > maximumVaultImageBytes || size > size_t.max)
+    if (size > maxBytes || size > size_t.max)
         return VaultFileStatus.tooLarge;
 
     image = new ubyte[cast(size_t) size];
@@ -523,7 +534,7 @@ MigrationCommitStatus commitPreparedMigration(
     if (fileStatus != VaultFileStatus.ok)
         return MigrationCommitStatus.fileFailure;
     ubyte[] observed;
-    fileStatus = readVaultImage(path, observed);
+    fileStatus = readBoundedVaultImage(path, maximumV2FileBytes, observed);
     if (fileStatus != VaultFileStatus.ok)
         return MigrationCommitStatus.fileFailure;
     immutable(ubyte)[] target;
@@ -534,15 +545,39 @@ MigrationCommitStatus commitPreparedMigration(
     }
     // A v2 image has a different maximum than a legacy image. Do not relax
     // the legacy read/write limit for existing callers.
-    enum size_t maxV2Bytes = v2HeaderBytes + 96 +
-        v2MaxMethods * v2PasswordEntryBytes + v2MaxCipherBytes;
     // Once a commit is attempted, require fresh authentication regardless
     // of outcome. This also covers errors before rename conservatively.
     scope(exit) session.clear();
-    fileStatus = replaceBoundedVaultImage(path, target, maxV2Bytes);
+    fileStatus = replaceBoundedVaultImage(path, target, maximumV2FileBytes);
     if (fileStatus == VaultFileStatus.commitUncertain)
         return MigrationCommitStatus.outcomeUnknown;
     if (fileStatus != VaultFileStatus.ok)
         return MigrationCommitStatus.fileFailure;
     return MigrationCommitStatus.ok;
+}
+
+// Reopen a candidate under the stable lock. No public format dispatch yet.
+VaultCoreStatus reopenV2PasswordFile(string path, CredentialNamespace ns,
+    scope ref const SecretBuffer password, VaultSession session,
+    out VaultFileStatus fileStatus) @safe
+{
+    fileStatus = VaultFileStatus.ok;
+    if (session is null) return VaultCoreStatus.invalidInput;
+    session.clear();
+    if (path.length == 0 || !ns.valid) return VaultCoreStatus.invalidInput;
+    foreach (c; path) if (c == '\0') return VaultCoreStatus.invalidInput;
+    VaultFileLock lock;
+    fileStatus = acquireVaultFileLock(path, lock);
+    if (fileStatus != VaultFileStatus.ok) return VaultCoreStatus.backendFailure;
+    ubyte[] image;
+    fileStatus = readBoundedVaultImage(path, maximumV2FileBytes, image);
+    if (fileStatus != VaultFileStatus.ok) return VaultCoreStatus.backendFailure;
+    V2Layout layout;
+    if (!inspectV2Framing(image, layout)) return VaultCoreStatus.corruptData;
+    // Explicit single-method candidate qualification, never guess an
+    // alternative password method or run multiple KDFs automatically.
+    if (layout.methodCount != 1) return VaultCoreStatus.invalidInput;
+    ubyte[16] method;
+    method[] = image[layout.manifestOffset+4 .. layout.manifestOffset+20];
+    return unlockV2PasswordSession(image, ns, method, password, session);
 }
