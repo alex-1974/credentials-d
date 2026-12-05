@@ -1387,6 +1387,35 @@ VaultCoreStatus prepareV2PasswordRotation(
     return VaultCoreStatus.ok;
 }
 
+// Receipt holds authenticated encrypted snapshots only. Equality identifies
+// the prepared transaction, not arbitrary authenticated competing images.
+final class MigrationReceipt
+{
+    private immutable(ubyte)[] original_;
+    private immutable(ubyte)[] destination_;
+    private CredentialNamespace ns_;
+
+    private this(immutable(ubyte)[] original,
+        immutable(ubyte)[] destination, CredentialNamespace ns) @safe
+    {
+        original_ = original;
+        destination_ = destination;
+        ns_ = ns;
+    }
+
+    bool matchesOriginal(scope const(ubyte)[] image, CredentialNamespace ns)
+        const @safe
+    {
+        return ns.serialize() == ns_.serialize() && image == original_;
+    }
+
+    bool matchesDestination(scope const(ubyte)[] image, CredentialNamespace ns)
+        const @safe
+    {
+        return ns.serialize() == ns_.serialize() && image == destination_;
+    }
+}
+
 // Internal one-shot plan. Owns independent encrypted snapshots, never
 // plaintext or passwords. No filesystem operation is authorized by this type.
 final class V1PasswordMigrationPlan
@@ -1409,6 +1438,14 @@ final class V1PasswordMigrationPlan
     {
         return !consumed_ && ns.serialize() == namespace_.serialize() &&
             observed == source_;
+    }
+
+    // Retain a receipt before consuming the plan. It cannot authorize a
+    // write or restore an older image.
+    MigrationReceipt receipt() @safe
+    {
+        if (consumed_) return null;
+        return new MigrationReceipt(source_, target_, namespace_);
     }
 
     // Must run under the persistence adapter's stable exclusive lock.
