@@ -1298,6 +1298,104 @@ VaultCoreStatus prepareV1PasswordMigration(
     return VaultCoreStatus.ok;
 }
 
+// Internal one-shot plan. Owns independent encrypted snapshots, never
+// plaintext or passwords. No filesystem operation is authorized by this type.
+final class V1PasswordMigrationPlan
+{
+    private immutable(ubyte)[] source_;
+    private immutable(ubyte)[] target_;
+    private CredentialNamespace namespace_;
+    private bool consumed_;
+
+    private this(immutable(ubyte)[] source, immutable(ubyte)[] target,
+        CredentialNamespace ns) @safe
+    {
+        source_ = source;
+        target_ = target;
+        namespace_ = ns;
+    }
+
+    bool matchesSource(scope const(ubyte)[] observed, CredentialNamespace ns)
+        const @safe
+    {
+        return !consumed_ && ns.serialize() == namespace_.serialize() &&
+            observed == source_;
+    }
+
+    // Must run under the persistence adapter's stable exclusive lock.
+    // Consumes the plan even on conflict. Caller must reconcile an uncertain
+    // write separately, never blindly retry this plan.
+    bool takeCandidate(scope const(ubyte)[] observed, CredentialNamespace ns,
+        out immutable(ubyte)[] candidate) @safe
+    {
+        candidate = null;
+        if (consumed_) return false;
+        const matches = matchesSource(observed, ns);
+        consumed_ = true;
+        if (matches) candidate = target_;
+        source_ = null;
+        target_ = null;
+        return matches;
+    }
+}
+
+// Explicit password-only transition. The caller must attest that all known
+// external methods have been inventoried and authorized for retirement.
+// This does not discover external envelopes or prove recovery usability.
+VaultCoreStatus planV1PasswordMigration(
+    scope const(ubyte)[] source, CredentialNamespace ns,
+    VaultSession sourceSession, scope ref const SecretBuffer destinationPassword,
+    bool externalMethodsRetirementAuthorized,
+    out V1PasswordMigrationPlan plan) @safe
+{
+    plan = null;
+    if (!externalMethodsRetirementAuthorized)
+        return VaultCoreStatus.invalidInput;
+    if (source.length > maximumVaultImageBytes)
+        return VaultCoreStatus.tooLarge;
+    auto snapshot = source.idup;
+    ubyte[] target;
+    auto status = prepareV1PasswordMigration(snapshot, ns, sourceSession,
+        destinationPassword, target);
+    if (status != VaultCoreStatus.ok) return status;
+    plan = new V1PasswordMigrationPlan(snapshot, target.idup, ns);
+    return VaultCoreStatus.ok;
+}
+
+@("migration plan binds exact source and is consumed on conflict or success")
+unittest
+{
+    auto ns = CredentialNamespace("org.example.plan");
+    auto other = CredentialNamespace("org.example.other");
+    auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "old-plan-password");
+    auto newPassword = SecretBuffer(cast(const(ubyte)[]) "new-plan-password");
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    ubyte[] source;
+    assert(createEmptyVaultImage(ns, oldPassword, source) == VaultCoreStatus.ok);
+    assert(unlockVaultSession(source, ns, oldPassword, session) == VaultCoreStatus.ok);
+    V1PasswordMigrationPlan plan;
+    assert(planV1PasswordMigration(source, ns, session, newPassword, false, plan)
+        == VaultCoreStatus.invalidInput);
+    assert(plan is null);
+    assert(planV1PasswordMigration(source, ns, session, newPassword, true, plan)
+        == VaultCoreStatus.ok);
+    assert(plan.matchesSource(source, ns));
+    assert(!plan.matchesSource(source, other));
+    auto changed = source.dup;
+    changed[$-1] ^= 1;
+    immutable(ubyte)[] candidate;
+    assert(!plan.takeCandidate(changed, ns, candidate));
+    assert(candidate is null);
+    assert(!plan.takeCandidate(source, ns, candidate));
+    assert(planV1PasswordMigration(source, ns, session, newPassword, true, plan)
+        == VaultCoreStatus.ok);
+    assert(plan.takeCandidate(source, ns, candidate));
+    assert(candidate.length > 100);
+    assert(!plan.takeCandidate(source, ns, candidate));
+    assert(candidate is null);
+}
+
 @("v1 migration preserves vault identity and complete record bytes")
 unittest
 {
