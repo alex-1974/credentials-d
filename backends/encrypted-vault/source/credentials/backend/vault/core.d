@@ -1451,6 +1451,63 @@ VaultCoreStatus planV1PasswordMigration(
     return VaultCoreStatus.ok;
 }
 
+VaultCoreStatus planV2PasswordRotation(
+    scope const(ubyte)[] source, CredentialNamespace ns,
+    VaultSession session, scope ref const SecretBuffer destinationPassword,
+    out V1PasswordMigrationPlan plan) @safe
+{
+    import credentials.backend.vault.v2_framing :
+        v2HeaderBytes, v2MaxMethods, v2PasswordEntryBytes, v2MaxCipherBytes;
+    plan = null;
+    if (source.length > v2HeaderBytes + 96 +
+        v2MaxMethods * v2PasswordEntryBytes + v2MaxCipherBytes)
+        return VaultCoreStatus.tooLarge;
+    auto snapshot = source.idup;
+    ubyte[] target;
+    auto status = prepareV2PasswordRotation(snapshot, ns, session,
+        destinationPassword, target);
+    if (status != VaultCoreStatus.ok) return status;
+    plan = new V1PasswordMigrationPlan(snapshot, target.idup, ns);
+    return VaultCoreStatus.ok;
+}
+
+@("rotation preserves payload and rejects stale sessions")
+unittest
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    auto ns = CredentialNamespace("org.example.rotation");
+    auto oldPassword = SecretBuffer(cast(const(ubyte)[]) "old-rotation-password");
+    auto newPassword = SecretBuffer(cast(const(ubyte)[]) "new-rotation-password");
+    immutable ubyte[] payload = x"504c443101000000000102030405060708090a0b0c0d0e0f040000004100ff42";
+    ubyte[16] id, method;
+    id[] = 1;
+    ubyte[] source;
+    assert(createV2PasswordImage(ns, id, oldPassword, payload, source) == VaultCoreStatus.ok);
+    V2Layout layout;
+    assert(inspectV2Framing(source, layout));
+    method[] = source[layout.manifestOffset+4 .. layout.manifestOffset+20];
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    assert(unlockV2PasswordSession(source, ns, method, oldPassword, session) == VaultCoreStatus.ok);
+    V1PasswordMigrationPlan plan;
+    assert(planV2PasswordRotation(source, ns, session, newPassword, plan) == VaultCoreStatus.ok);
+    immutable(ubyte)[] target;
+    assert(plan.takeCandidate(source, ns, target));
+    assert(source[32 .. 48] == target[32 .. 48]);
+    assert(source[48 .. 64] != target[48 .. 64]);
+    bool called;
+    assert(verifyV2SessionPayload(target, ns, session,
+        (scope const(ubyte)[]) @safe { called = true; }) == VaultCoreStatus.locked);
+    assert(!called && !session.unlocked);
+    assert(inspectV2Framing(target, layout));
+    method[] = target[layout.manifestOffset+4 .. layout.manifestOffset+20];
+    assert(unlockV2PasswordSession(target, ns, method, oldPassword, session) == VaultCoreStatus.permissionDenied);
+    assert(unlockV2PasswordSession(target, ns, method, newPassword, session) == VaultCoreStatus.ok);
+    assert(verifyV2SessionPayload(target, ns, session,
+        (scope const(ubyte)[] bytes) @safe { called = bytes == payload; }) == VaultCoreStatus.ok);
+    assert(called);
+}
+
 @("migration plan binds exact source and is consumed on conflict or success")
 unittest
 {
