@@ -30,6 +30,14 @@ final class VaultSession
     private bool version2_;
     private ubyte[16] generation_;
     private ulong policyRevision_;
+    private ulong admissionEpoch_;
+
+    // Serialized by the owning adapter. Exhaustion fails closed rather than
+    // permitting an earlier authorization to become valid again.
+    @property ulong admissionEpoch() const scope @safe nothrow @nogc
+    {
+        return admissionEpoch_;
+    }
 
     @property bool unlocked() const scope @nogc nothrow @safe
     {
@@ -41,9 +49,10 @@ final class VaultSession
         scope const ubyte[16] vaultId
     ) @safe
     {
-        if (key.length != 32 || !key_.replace(key, PageProtection.bestEffort))
+        if (admissionEpoch_ == ulong.max || key.length != 32 || !key_.replace(key, PageProtection.bestEffort))
             return false;
         vaultId_[] = vaultId[];
+        ++admissionEpoch_;
         unlocked_ = true;
         version2_ = false;
         generation_[] = 0;
@@ -59,12 +68,13 @@ final class VaultSession
         bool validId, validGeneration;
         foreach (b; vaultId) if (b != 0) validId = true;
         foreach (b; generation) if (b != 0) validGeneration = true;
-        if (!validId || !validGeneration || policyRevision == 0 ||
+        if (admissionEpoch_ == ulong.max || !validId || !validGeneration || policyRevision == 0 ||
             key.length != 32 || !key_.replace(key, PageProtection.bestEffort))
             return false;
         vaultId_[] = vaultId[];
         generation_[] = generation[];
         policyRevision_ = policyRevision;
+        ++admissionEpoch_;
         version2_ = true;
         unlocked_ = true;
         return true;
