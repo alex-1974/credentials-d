@@ -85,3 +85,20 @@ jobs:
             "$DC" "${flags[@]}" -of="$work/manifest-$mode" qualification/composite-hkdf/manifest.d
             "$work/manifest-$mode" "$work/manifest.json"
           done
+      - name: Authenticated composite reference and native D verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/composite-hkdf"
+          python3 tests/composite-kdf-vectors/authenticated.py > "$work/authenticated.json"
+          python3 tests/composite-kdf-vectors/authenticated.py > "$work/authenticated-repeat.json"
+          cmp "$work/authenticated.json" "$work/authenticated-repeat.json"
+          sha256sum "$work/authenticated.json"
+          for mode in debug release; do
+            flags=(-preview=dip1000)
+            if [[ "$mode" == release ]]; then
+              flags+=(-O -release)
+            fi
+            "$DC" "${flags[@]}" -of="$work/authenticated-$mode" qualification/composite-hkdf/authenticated.d "-L$work/install/lib/libsodium.a" -L-lpthread
+            "$work/authenticated-$mode" "$work/authenticated.json"
+          done
