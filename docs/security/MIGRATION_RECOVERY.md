@@ -7,8 +7,12 @@ Status: internal single-password candidate; public v2 activation is not authoriz
 A v1-to-v2 plan requires a complete authenticated source snapshot, an
 explicit target password and affirmative authorization to retire all known
 external legacy unlock methods. The core cannot enumerate separately stored
-v1 envelopes. The current boolean is an internal attestation by a trusted
-caller, not an inventory or consumer-facing consent workflow. Do not expose
+v1 envelopes. The typed LegacyRecoveryPlan requires reviewed inventory state and a bounded
+list of unique opaque method identifiers with explicit dispositions. Default,
+ambiguous, duplicate and retained methods are rejected for this single-password
+target. An explicitly reviewed empty inventory is permitted. This remains an
+internal attestation by a trusted caller, not an automatic discovery or
+consumer-facing consent workflow. Do not expose
 it as a public migration operation. A caller must account for each known
 external envelope, its owner and retain/retire decision, confirm that target
 unlock is usable, and reject any retained method that the target cannot
