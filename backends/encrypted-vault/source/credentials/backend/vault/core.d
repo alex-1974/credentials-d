@@ -1025,19 +1025,21 @@ package(credentials.backend.vault):
 // Candidate v2 verification only. Do not populate a v1 VaultSession:
 // generation-aware retained sessions are a separate migration prerequisite.
 // Caller must keep the image immutable for the duration of this operation.
-VaultCoreStatus verifyV2Password(
+private VaultCoreStatus authenticateV2Password(
     scope const(ubyte)[] image,
     CredentialNamespace ns,
     scope const ubyte[16] methodId,
     scope ref const SecretBuffer passphrase,
-    scope SecretCallback visitor
+    scope SecretCallback visitor,
+    VaultSession session
 ) @trusted
 {
     import credentials.backend.vault.v2_framing :
         V2Layout, inspectV2Framing, v2PasswordEntryBytes;
     import credentials.backend.vault.v2_encoding :
         buildV2WrapAAD, buildV2PayloadAAD;
-    if (!ns.valid || passphrase.empty || visitor is null)
+    if (!ns.valid || passphrase.empty || (visitor is null && session is null) ||
+        (visitor !is null && session !is null))
         return VaultCoreStatus.invalidInput;
     V2Layout layout;
     if (!inspectV2Framing(image, layout))
@@ -1093,14 +1095,44 @@ VaultCoreStatus verifyV2Password(
         layout.payloadLength, payloadAAD.ptr, payloadAAD.length,
         image[72 .. 96].ptr, key.ptr) != 0 || actual != plaintext.length)
         return VaultCoreStatus.corruptData;
-    zeroFixed(key);
     RecordView[] records;
     const status = parsePayload(plaintext, records);
     if (status != VaultCoreStatus.ok)
         return status;
-    // Internal scoped access to validated PLD1 bytes, not a consumer API.
-    visitor(plaintext);
+    if (session !is null)
+    {
+        ubyte[16] vaultId, generation;
+        vaultId[] = image[32 .. 48];
+        generation[] = image[48 .. 64];
+        ulong revision;
+        foreach (i; 0 .. 8) revision |= cast(ulong)image[64 + i] << (8 * i);
+        if (!session.setV2(key[], vaultId, generation, revision))
+            return VaultCoreStatus.backendFailure;
+    }
+    zeroFixed(key);
+    if (visitor !is null) visitor(plaintext);
     return VaultCoreStatus.ok;
+}
+
+// Separate verification and session admission; neither is a public API.
+VaultCoreStatus verifyV2Password(
+    scope const(ubyte)[] image, CredentialNamespace ns,
+    scope const ubyte[16] methodId, scope ref const SecretBuffer passphrase,
+    scope SecretCallback visitor) @safe
+{
+    if (visitor is null) return VaultCoreStatus.invalidInput;
+    return authenticateV2Password(image, ns, methodId, passphrase, visitor, null);
+}
+
+VaultCoreStatus unlockV2PasswordSession(
+    scope const(ubyte)[] image, CredentialNamespace ns,
+    scope const ubyte[16] methodId, scope ref const SecretBuffer passphrase,
+    VaultSession session) @safe
+{
+    if (session is null) return VaultCoreStatus.invalidInput;
+    // Explicit fail-closed admission, even when replacing an unlocked session.
+    session.clear();
+    return authenticateV2Password(image, ns, methodId, passphrase, null, session);
 }
 
 // Internal candidate writer for one password method. No persistence or
@@ -1218,6 +1250,36 @@ unittest
     assert(createV2PasswordImage(ns, vaultId, password, payload[0 .. 7], a)
         != VaultCoreStatus.ok);
     assert(a is null);
+}
+
+@("v2 session admission authenticates complete policy before retaining key")
+unittest
+{
+    import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
+    auto ns = CredentialNamespace("org.example.session");
+    auto password = SecretBuffer(cast(const(ubyte)[]) "public-session-password");
+    auto wrong = SecretBuffer(cast(const(ubyte)[]) "incorrect");
+    immutable ubyte[] payload = x"504c443100000000";
+    ubyte[16] id, generation, method;
+    id[] = 1;
+    ubyte[] image;
+    assert(createV2PasswordImage(ns, id, password, payload, image) == VaultCoreStatus.ok);
+    V2Layout layout;
+    assert(inspectV2Framing(image, layout));
+    generation[] = image[48 .. 64];
+    method[] = image[layout.manifestOffset + 4 .. layout.manifestOffset + 20];
+    auto session = new VaultSession;
+    scope(exit) session.clear();
+    assert(unlockV2PasswordSession(image, ns, method, password, session) == VaultCoreStatus.ok);
+    assert(session.matchesV2(id, generation, 1));
+    assert(!session.matchesVault(id));
+    auto changed = image.dup;
+    changed[64] ^= 2;
+    assert(unlockV2PasswordSession(changed, ns, method, password, session) != VaultCoreStatus.ok);
+    assert(!session.unlocked);
+    assert(unlockV2PasswordSession(image, ns, method, password, session) == VaultCoreStatus.ok);
+    assert(unlockV2PasswordSession(image, ns, method, wrong, session) == VaultCoreStatus.permissionDenied);
+    assert(!session.unlocked);
 }
 
 @("v2 independent authenticated vector and full policy validation")
