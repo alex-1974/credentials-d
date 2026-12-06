@@ -1,0 +1,58 @@
+name: LDC Archive Qualification
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'qualification/toolchain/**'
+      - '.github/workflows/ldc-archive-qualification.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.41.0', '1.42.0', '1.43.0']
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify published release archive
+        shell: bash
+        env:
+          LDC_VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$RUNNER_TEMP/ldc-archive-evidence"
+          archive="$work/ldc.tar.xz"
+          url="https://github.com/ldc-developers/ldc/releases/download/v${LDC_VERSION}/ldc2-${LDC_VERSION}-linux-x86_64.tar.xz"
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 --max-time 300 --max-filesize 150000000 --output "$archive" "$url"
+          {
+            git rev-parse HEAD
+            printf 'Source: %s\n' "$url"
+            stat --format='Archive bytes: %s' "$archive"
+            python3 qualification/toolchain/verify-ldc-archive.py "ldc-$LDC_VERSION" "$archive"
+          } | tee "$RUNNER_TEMP/ldc-archive-evidence/verification.log"
+          printf 'modified' >> "$archive"
+          if python3 qualification/toolchain/verify-ldc-archive.py "ldc-$LDC_VERSION" "$archive" >"$work/negative.log" 2>&1; then
+            echo "Modified archive accepted" >&2
+            exit 1
+          fi
+          grep -Fx 'Archive digest mismatch' "$work/negative.log"
+          cp "$work/negative.log" "$RUNNER_TEMP/ldc-archive-evidence/negative.log"
+          cp qualification/toolchain/ldc-linux-release-digests.json "$RUNNER_TEMP/ldc-archive-evidence/manifest.json"
+      - name: Archive qualification evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ldc-archive-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ldc-archive-evidence/
+          retention-days: 90
+          if-no-files-found: error
