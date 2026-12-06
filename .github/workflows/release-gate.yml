@@ -57,38 +57,7 @@ jobs:
 
       - name: SecretBuffer negative compile contracts
         shell: bash
-        run: |
-          if dub build \
-              --root=tests/compile-negative/secret-implicit-string \
-              --compiler="$DC" \
-              --force; then
-            echo "Expected implicit SecretBuffer -> string conversion to fail."
-            false
-          fi
-
-          if DFLAGS="-preview=dip1000" dub build \
-              --root=tests/compile-negative/secret-scope-escape \
-              --compiler="$DC" \
-              --force; then
-            echo "Expected scoped secret plaintext escape to fail under DIP1000."
-            false
-          fi
-
-          if dub build \
-              --root=tests/compile-negative/secret-copy \
-              --compiler="$DC" \
-              --force; then
-            echo "Expected SecretBuffer copy to fail."
-            false
-          fi
-
-          if dub build \
-              --root=tests/compile-negative/secret-format \
-              --compiler="$DC" \
-              --force; then
-            echo "Expected SecretBuffer formatting to fail."
-            false
-          fi
+        run: bash qualification/check-negative-diagnostics.sh
 
       - name: Release build
         shell: bash
