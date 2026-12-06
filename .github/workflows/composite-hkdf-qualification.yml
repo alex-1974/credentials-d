@@ -14,9 +14,9 @@ jobs:
       matrix:
         compiler: [dmd-2.111.0, ldc-1.41.0]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install D compiler
-        uses: dlang-community/setup-dlang@v2
+        uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
         with:
           compiler: ${{ matrix.compiler }}
       - name: Install signature verifier
