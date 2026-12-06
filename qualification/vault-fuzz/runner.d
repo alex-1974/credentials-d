@@ -15,7 +15,7 @@ extern(C) int LLVMFuzzerTestOneInput(const(ubyte)* data, size_t size) @trusted
     }
     else
     {
-        validateVaultImageHeader(input, CredentialNamespace("org.example.fixture"));
+        validateVaultImageHeader(input, CredentialNamespace("org.example.legacyfixture"));
     }
     return 0;
 }
