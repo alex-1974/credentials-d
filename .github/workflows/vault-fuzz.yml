@@ -44,10 +44,11 @@ jobs:
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/vault-fuzz"
-          mkdir -p "$work/v1" "$work/v2"
+          mkdir -p "$work/v1" "$work/v2" "$work/envelope"
           base64 -d tests/legacy-vault-fixture/fixtures/legacy.vault.b64 > "$work/v1/valid"
           python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(bytes.fromhex(Path("tests/vault-v2-vectors/framing.hex").read_text()))' "$work/v2/valid"
-          sha256sum "$work/v1/valid" "$work/v2/valid"
+          base64 -d tests/legacy-vault-fixture/fixtures/legacy.envelope.b64 > "$work/envelope/valid"
+          sha256sum "$work/v1/valid" "$work/v2/valid" "$work/envelope/valid"
       - name: Compile instrumented parsers and execute bounded campaigns
         shell: bash
         run: |
@@ -56,9 +57,10 @@ jobs:
           # Compile all actual backend and root modules with instrumentation,
           # not an uninstrumented DUB library.
           mapfile -t sources < <(find source backends/encrypted-vault/source -name '*.d' -type f | sort)
-          for target in v1 v2; do
+          for target in v1 v2 envelope; do
             flags=()
             if [[ "$target" == v2 ]]; then flags+=(-d-version=FuzzV2); fi
+            if [[ "$target" == envelope ]]; then flags+=(-d-version=FuzzEnvelope); fi
             "$DC" -g -O1 -preview=dip1000 -fsanitize=address,fuzzer "${flags[@]}" -Isource -Ibackends/encrypted-vault/source -of="$work/$target-fuzz" qualification/vault-fuzz/runner.d "${sources[@]}" -L-lsodium
             ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 timeout 130s /usr/bin/time -v "$work/$target-fuzz" "$work/$target" -seed=20261206 -runs=100000 -max_len=65536 -timeout=5 -rss_limit_mb=1024 -max_total_time=120 -artifact_prefix="$work/" 2>&1 | tee "$work/$target.log"
             grep -E 'DONE.*cov:|Done [0-9]+ runs' "$work/$target.log"
