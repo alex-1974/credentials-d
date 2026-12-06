@@ -1,0 +1,31 @@
+name: DMD Signature Qualification
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'qualification/toolchain/**'
+      - '.github/workflows/dmd-signature-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['2.111.0', '2.112.1', '2.113.0']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify DMD release signature
+        env:
+          DMD_VERSION: ${{ matrix.version }}
+        run: bash qualification/toolchain/qualify-dmd-signature.sh "$DMD_VERSION"
+      - name: Archive signature evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dmd-signature-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dmd-signature-evidence/
+          retention-days: 90
+          if-no-files-found: error

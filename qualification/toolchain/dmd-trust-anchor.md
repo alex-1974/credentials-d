@@ -1,0 +1,3 @@
+Candidate DMD release primary fingerprint: F3F896F3274BBD9BBBA59058710592E7FB7AF6CA.
+Sources: https://dlang.org/gpg_keys.html and https://www.mail-archive.com/arch-commits@lists.archlinux.org/msg1158870.html (Arch Linux packaging, 2026-08-31).
+Scope: Linux release matrix only. Retrieve key material into isolated GnuPG home, export only the pinned primary key and require VALIDSIG with that primary fingerprint. Reject expired/revoked/bad signatures. This does not independently establish current revocation freshness. Archive hashes are candidates until successful signature verification; freeze in a subsequent reviewed change. No compiler execution.
