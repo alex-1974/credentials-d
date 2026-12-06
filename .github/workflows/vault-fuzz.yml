@@ -12,17 +12,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v7
-      - uses: dlang-community/setup-dlang@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
         with:
           compiler: ldc-1.41.0
       - name: Native dependencies and toolchain evidence
         run: |
           sudo apt-get update
           sudo apt-get install -y libsodium-dev
-          "$DC" --version
+          mkdir -p "$RUNNER_TEMP/vault-fuzz"
+          {
+            git rev-parse HEAD
+            "$DC" --version
+            dpkg-query -W libsodium-dev libsodium23
+            uname -a
+          } | tee "$RUNNER_TEMP/vault-fuzz/toolchain.log"
           "$DC" --help-hidden | grep -E 'fsanitize|fuzzer' || true
-          dpkg-query -W libsodium-dev libsodium23
       - name: Require ASan positive control
         shell: bash
         run: |
@@ -62,7 +67,7 @@ jobs:
           (root / 'multiple').write_bytes(payload([record(1, b''), record(2, b'public-synthetic')]))
           (root / 'duplicate').write_bytes(payload([record(1, b'x'), record(1, b'y')]))
           PY
-          sha256sum "$work/v1/valid" "$work/v2/valid" "$work/envelope/valid" "$work/payload/"*
+          sha256sum "$work/v1/valid" "$work/v2/valid" "$work/envelope/valid" "$work/payload/"* | tee "$work/initial-corpus.sha256"
       - name: Compile instrumented parsers and execute bounded campaigns
         shell: bash
         run: |
@@ -84,3 +89,20 @@ jobs:
             # Retain minimized synthetic corpus and logs in CI evidence.
             find "$work/$target" -type f -print0 | sort -z | xargs -0 sha256sum > "$work/$target-corpus.sha256"
           done
+      - name: Retain synthetic qualification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vault-fuzz-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 90
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/vault-fuzz/*.log
+            ${{ runner.temp }}/vault-fuzz/*.sha256
+            ${{ runner.temp }}/vault-fuzz/v1/
+            ${{ runner.temp }}/vault-fuzz/v2/
+            ${{ runner.temp }}/vault-fuzz/envelope/
+            ${{ runner.temp }}/vault-fuzz/payload/
+            ${{ runner.temp }}/vault-fuzz/crash-*
+            ${{ runner.temp }}/vault-fuzz/timeout-*
+            ${{ runner.temp }}/vault-fuzz/oom-*
