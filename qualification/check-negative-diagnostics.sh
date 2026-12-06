@@ -15,8 +15,10 @@ check() {
         echo "Unexpected build exit status $rc for $fixture" >&2
         return 1
     fi
+    # Normalize Windows path separators and CRLF before matching diagnostics.
+    tr "\\\\" "/" < "$log" | tr -d "\\r" > "$work/$fixture.normalized"
     # Match the diagnostic on the fixture source line, never a dependency error.
-    if ! grep -E "(${fixture}/source/|^source/|^\./source/)app\.d\([0-9]+(,[0-9]+)?\): Error: .*" "$log" | grep -E "$pattern" > /dev/null; then
+    if ! grep -E "(${fixture}/source/|^source/|^\./source/)app\.d\([0-9]+(,[0-9]+)?\): Error: .*" "$work/$fixture.normalized" | grep -E "$pattern" > /dev/null; then
         echo "Missing expected diagnostic for $fixture" >&2
         return 1
     fi
