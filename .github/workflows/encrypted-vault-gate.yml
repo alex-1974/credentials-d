@@ -244,6 +244,12 @@ jobs:
             --compiler="$DC" \
             --force
 
+      - name: Capture resolved native libraries
+        shell: bash
+        run: |
+          dub build --root=tests/encrypted-vault-posix-integration --compiler="$DC" --build=release --force
+          python3 qualification/dependency-inventory.py --output "$RUNNER_TEMP/credentials-dependencies/linked-dependencies.json" --require libsodium-dev --require libsodium23 --binary "tests/encrypted-vault-posix-integration/credentials-d-encrypted-vault-posix-integration"
+
       - name: Archive dependency evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -251,4 +257,4 @@ jobs:
           name: encrypted-vault-dependencies-${{ matrix.compiler }}-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
           if-no-files-found: error
-          path: ${{ runner.temp }}/credentials-dependencies/dependencies.json
+          path: ${{ runner.temp }}/credentials-dependencies/*.json

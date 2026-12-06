@@ -114,6 +114,12 @@ jobs:
             --compiler="$DC" \
             --force
 
+      - name: Capture resolved native libraries
+        shell: bash
+        run: |
+          dub build --root=tests/fido2-no-hardware --compiler="$DC" --build=release --force
+          python3 qualification/dependency-inventory.py --output "$RUNNER_TEMP/credentials-dependencies/linked-dependencies.json" --require libfido2-dev --require libfido2-1 --require libsodium-dev --require libsodium23 --binary "tests/fido2-no-hardware/credentials-d-fido2-no-hardware"
+
       - name: Archive dependency evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -121,4 +127,4 @@ jobs:
           name: fido2-dependencies-${{ matrix.compiler }}-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
           if-no-files-found: error
-          path: ${{ runner.temp }}/credentials-dependencies/dependencies.json
+          path: ${{ runner.temp }}/credentials-dependencies/*.json
