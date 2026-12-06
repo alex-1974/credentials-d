@@ -78,5 +78,9 @@ jobs:
             if [[ "$target" == payload ]]; then flags+=(-d-version=VaultPayloadFuzzQualification); fi
             "$DC" -g -O1 -preview=dip1000 -fsanitize=address,fuzzer "${flags[@]}" -Isource -Ibackends/encrypted-vault/source -of="$work/$target-fuzz" qualification/vault-fuzz/runner.d "${sources[@]}" -L-lsodium
             ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 timeout 130s /usr/bin/time -v "$work/$target-fuzz" "$work/$target" -seed=20261206 -runs=100000 -max_len=65536 -timeout=5 -rss_limit_mb=1024 -max_total_time=120 -artifact_prefix="$work/" 2>&1 | tee "$work/$target.log"
-            grep -E 'DONE.*cov:|Done [0-9]+ runs' "$work/$target.log"
+            grep -E '^#100000[[:space:]]+DONE.*cov:' "$work/$target.log"
+            grep -E '^Done 100000 runs ' "$work/$target.log"
+            grep -F 'Maximum resident set size' "$work/$target.log"
+            # Retain minimized synthetic corpus and logs in CI evidence.
+            find "$work/$target" -type f -print0 | sort -z | xargs -0 sha256sum > "$work/$target-corpus.sha256"
           done
