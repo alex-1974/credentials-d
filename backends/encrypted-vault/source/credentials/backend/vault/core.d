@@ -1022,6 +1022,17 @@ VaultCoreStatus openPayload(
 
 package(credentials.backend.vault):
 
+version (VaultPayloadFuzzQualification)
+{
+    // Test-only bridge to the actual private parser. No production API.
+    VaultCoreStatus qualifyPayloadParser(scope const(ubyte)[] input) @safe
+    {
+        RecordView[] records;
+        return parsePayload(input, records);
+    }
+}
+
+
 // Candidate v2 verification only. Do not populate a v1 VaultSession:
 // generation-aware retained sessions are a separate migration prerequisite.
 // Caller must keep the image immutable for the duration of this operation.
