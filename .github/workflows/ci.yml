@@ -40,6 +40,10 @@ jobs:
           "$DC" --version
           dub --version
 
+      - name: Toolchain archive verifier contracts
+        shell: bash
+        run: python3 qualification/toolchain/test-verify-ldc-archive.py
+
       - name: Package policy
         shell: bash
         run: |
