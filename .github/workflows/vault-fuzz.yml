@@ -1,0 +1,86 @@
+name: Vault Fuzz Qualification
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ldc-1.41.0
+      - name: Native dependencies and toolchain evidence
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium-dev
+          "$DC" --version
+          "$DC" --help-hidden | grep -E 'fsanitize|fuzzer' || true
+          dpkg-query -W libsodium-dev libsodium23
+      - name: Require ASan positive control
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/vault-fuzz"
+          work="$RUNNER_TEMP/vault-fuzz"
+          "$DC" -g -O0 -fsanitize=address -of="$work/control" qualification/vault-fuzz/asan_control.d
+          ulimit -c 0
+          set +e
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 timeout 15s "$work/control" > "$work/control.log" 2>&1
+          rc=$?
+          set -e
+          cat "$work/control.log"
+          test "$rc" -ne 0
+          test "$rc" -ne 124
+          grep -F ASAN_CONTROL_ARMED "$work/control.log"
+          grep -F 'ERROR: AddressSanitizer: heap-buffer-overflow' "$work/control.log"
+      - name: Prepare frozen synthetic corpora
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/vault-fuzz"
+          mkdir -p "$work/v1" "$work/v2" "$work/envelope" "$work/payload"
+          base64 -d tests/legacy-vault-fixture/fixtures/legacy.vault.b64 > "$work/v1/valid"
+          python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(bytes.fromhex(Path("tests/vault-v2-vectors/framing.hex").read_text()))' "$work/v2/valid"
+          base64 -d tests/legacy-vault-fixture/fixtures/legacy.envelope.b64 > "$work/envelope/valid"
+          python3 - "$work/payload" <<'PY'
+          import struct
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          def record(i, data):
+              return i.to_bytes(16, 'little') + struct.pack('<I', len(data)) + data
+          def payload(records):
+              return b'PLD1' + struct.pack('<I', len(records)) + b''.join(records)
+          (root / 'empty').write_bytes(payload([]))
+          (root / 'single').write_bytes(payload([record(1, b'A\x00\xffB')]))
+          (root / 'multiple').write_bytes(payload([record(1, b''), record(2, b'public-synthetic')]))
+          (root / 'duplicate').write_bytes(payload([record(1, b'x'), record(1, b'y')]))
+          PY
+          sha256sum "$work/v1/valid" "$work/v2/valid" "$work/envelope/valid" "$work/payload/"*
+      - name: Compile instrumented parsers and execute bounded campaigns
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/vault-fuzz"
+          # Compile all actual backend and root modules with instrumentation,
+          # not an uninstrumented DUB library.
+          mapfile -t sources < <(find source backends/encrypted-vault/source -name '*.d' -type f | sort)
+          for target in v1 v2 envelope payload; do
+            flags=()
+            if [[ "$target" == v2 ]]; then flags+=(-d-version=FuzzV2); fi
+            if [[ "$target" == envelope ]]; then flags+=(-d-version=FuzzEnvelope); fi
+            if [[ "$target" == payload ]]; then flags+=(-d-version=VaultPayloadFuzzQualification); fi
+            "$DC" -g -O1 -preview=dip1000 -fsanitize=address,fuzzer "${flags[@]}" -Isource -Ibackends/encrypted-vault/source -of="$work/$target-fuzz" qualification/vault-fuzz/runner.d "${sources[@]}" -L-lsodium
+            ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 timeout 130s /usr/bin/time -v "$work/$target-fuzz" "$work/$target" -seed=20261206 -runs=100000 -max_len=65536 -timeout=5 -rss_limit_mb=1024 -max_total_time=120 -artifact_prefix="$work/" 2>&1 | tee "$work/$target.log"
+            grep -E '^#100000[[:space:]]+DONE.*cov:' "$work/$target.log"
+            grep -E '^Done 100000 runs ' "$work/$target.log"
+            grep -F 'Maximum resident set size' "$work/$target.log"
+            # Retain minimized synthetic corpus and logs in CI evidence.
+            find "$work/$target" -type f -print0 | sort -z | xargs -0 sha256sum > "$work/$target-corpus.sha256"
+          done
