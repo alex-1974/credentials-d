@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Require the intended diagnostic at the negative fixture, not merely failure.
+# Shared by the fast, native-platform and release compiler gates.
 set -euo pipefail
 export LC_ALL=C
 : "${DC:?Set DC to the qualified D compiler}"
