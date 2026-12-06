@@ -49,6 +49,11 @@ jobs:
           "$DC" --version
           dub --version
 
+      - name: Capture installed package inventory
+        shell: bash
+        run: |
+          python3 qualification/dependency-inventory.py --output "$RUNNER_TEMP/credentials-dependencies/dependencies.json" --require libfido2-dev --require libfido2-1 --require libsodium-dev --require libsodium23
+
       - name: FIDO2 vault subpackage tests
         shell: bash
         run: |
@@ -108,3 +113,12 @@ jobs:
             --build=release \
             --compiler="$DC" \
             --force
+
+      - name: Archive dependency evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fido2-dependencies-${{ matrix.compiler }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 90
+          if-no-files-found: error
+          path: ${{ runner.temp }}/credentials-dependencies/dependencies.json
