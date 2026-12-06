@@ -28,6 +28,9 @@ jobs:
             uname -a
           } | tee "$RUNNER_TEMP/vault-fuzz/toolchain.log"
           "$DC" --help-hidden | grep -E 'fsanitize|fuzzer' || true
+      - name: Capture installed package inventory
+        run: |
+          python3 qualification/dependency-inventory.py --output "$RUNNER_TEMP/vault-fuzz/dependencies.json" --require libsodium-dev --require libsodium23
       - name: Require ASan positive control
         shell: bash
         run: |
@@ -98,6 +101,7 @@ jobs:
           if-no-files-found: error
           path: |
             ${{ runner.temp }}/vault-fuzz/*.log
+            ${{ runner.temp }}/vault-fuzz/dependencies.json
             ${{ runner.temp }}/vault-fuzz/*.sha256
             ${{ runner.temp }}/vault-fuzz/v1/
             ${{ runner.temp }}/vault-fuzz/v2/
