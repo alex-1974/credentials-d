@@ -43,11 +43,17 @@ jobs:
           COMPILER: ${{ matrix.compiler }}
         run: python3 qualification/toolchain/install-verified-native-ldc.py "$COMPILER"
 
-      - name: Install DMD (existing provenance policy)
+      - name: Install verified native compiler
         if: startsWith(matrix.compiler, 'dmd-')
-        uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
-        with:
-          compiler: ${{ matrix.compiler }}
+        shell: bash
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          case "$COMPILER" in
+            dmd-*) python3 qualification/toolchain/install-verified-native-dmd.py "$COMPILER" ;;
+            ldc-*) python3 qualification/toolchain/install-verified-native-ldc.py "$COMPILER" ;;
+            *) exit 1 ;;
+          esac
 
       - name: Compiler versions
         shell: bash
