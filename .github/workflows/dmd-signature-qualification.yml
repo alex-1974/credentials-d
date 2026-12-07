@@ -18,6 +18,8 @@ jobs:
         version: ['2.111.0', '2.112.1', '2.113.0']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Verify DMD release signature
         env:
           DMD_VERSION: ${{ matrix.version }}
