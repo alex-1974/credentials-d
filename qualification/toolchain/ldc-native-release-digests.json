@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "trust": "publisher GitHub asset metadata, not independent signatures",
+  "entries": [
+    {
+      "compiler": "ldc-1.41.0",
+      "platform": "osx-x86_64",
+      "url": "https://github.com/ldc-developers/ldc/releases/download/v1.41.0/ldc2-1.41.0-osx-x86_64.tar.xz",
+      "sha256": "5bcff48b63c56a45dbaacdb0c5bddc8ea6be86d4a0c7b2c7c8318e047f721181",
+      "size": 88052744,
+      "source": "https://api.github.com/repos/ldc-developers/ldc/releases/assets/261757495"
+    },
+    {
+      "compiler": "ldc-1.41.0",
+      "platform": "windows-x64",
+      "url": "https://github.com/ldc-developers/ldc/releases/download/v1.41.0/ldc2-1.41.0-windows-x64.7z",
+      "sha256": "1db11e5eeed10236729d45cde861fb5197d1cc716b4186600fca7fc6bb48c810",
+      "size": 43779590,
+      "source": "https://api.github.com/repos/ldc-developers/ldc/releases/assets/261757483"
+    }
+  ]
+}
