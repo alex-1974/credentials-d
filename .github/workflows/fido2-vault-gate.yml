@@ -37,6 +37,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfido2-dev libsodium-dev
+          # Upgrade the observed OpenSSL runtime dependency before qualification.
+          sudo apt-get install -y --only-upgrade libssl3t64
+          installed="$(dpkg-query -W -f='${Version}' libssl3t64)"
+          dpkg --compare-versions "$installed" ge '3.0.13-0ubuntu3.18'
+          printf 'Qualified OpenSSL runtime version: %s\n' "$installed"
           pkg-config --modversion libfido2
           pkg-config --modversion libsodium
 
@@ -132,6 +137,25 @@ jobs:
         shell: bash
         run: |
           python3 qualification/native-advisory-inventory.py "$RUNNER_TEMP/credentials-dependencies/linked-dependencies.json" "$RUNNER_TEMP/credentials-dependencies/native-advisories"
+
+      - name: Verify targeted OpenSSL advisory remediation
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = json.loads(Path(os.environ["RUNNER_TEMP"], "credentials-dependencies",
+                                   "native-advisories", "report.json").read_text())
+          if not any(s["name"] == "openssl" for s in report["sources"]):
+              raise SystemExit("OpenSSL missing from qualified source inventory")
+          targeted = {"UBUNTU-CVE-2026-107493", "UBUNTU-CVE-2026-107496",
+                      "UBUNTU-CVE-2026-121482", "UBUNTU-CVE-2026-84786", "USN-9466-1"}
+          remaining = sorted({f["id"] for f in report["findings"]
+                              if f["source_package"] == "openssl" and f["id"] in targeted})
+          if remaining:
+              raise SystemExit("Targeted advisories still reported: " + ", ".join(remaining))
+          print("Targeted OpenSSL advisory IDs no longer reported")
+          PY
 
       - name: Archive dependency evidence
         if: always()
