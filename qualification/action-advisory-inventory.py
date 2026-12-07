@@ -24,7 +24,7 @@ def request(url, payload=None):
 def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=False)
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[1]
     pins = set()
     for path in sorted((root / ".github/workflows").glob("*.y*ml")):
         for line in path.read_text().splitlines():
