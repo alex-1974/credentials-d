@@ -127,18 +127,24 @@ jobs:
           DC="$DC" bash qualification/macos-dpk-signed-host/run.sh
 
       - name: Destroy temporary signing keychain
+        id: cleanup-signing
         if: always()
         shell: bash
         run: |
-          if [[ -n "${QUALIFICATION_KEYCHAIN:-}" ]]; then
-            security delete-keychain "$QUALIFICATION_KEYCHAIN" || true
+          rc=0
+          if [[ -n "${QUALIFICATION_KEYCHAIN:-}" && -e "$QUALIFICATION_KEYCHAIN" ]]; then
+            security delete-keychain "$QUALIFICATION_KEYCHAIN" || rc=1
           fi
           rm -f \
             "$RUNNER_TEMP/qualification.p12" \
-            "$RUNNER_TEMP/qualification.provisionprofile"
+            "$RUNNER_TEMP/qualification.provisionprofile" || rc=1
+          if [[ -n "${QUALIFICATION_KEYCHAIN:-}" && -e "$QUALIFICATION_KEYCHAIN" ]]; then
+            rc=1
+          fi
+          exit "$rc"
 
       - name: Upload non-secret qualification receipt
-        if: always()
+        if: always() && steps.cleanup-signing.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-dpk-${{ matrix.compiler }}-${{ github.run_id }}
