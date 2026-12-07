@@ -34,10 +34,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsecret-1-dev libsodium-dev libfido2-dev
 
-      - name: Install D compiler
-        uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
-        with:
-          compiler: dmd-2.111.0
+      - name: Install verified Linux compiler
+        shell: bash
+        env:
+          COMPILER: dmd-2.111.0
+        run: |
+          case "$COMPILER" in
+            dmd-*) bash qualification/toolchain/install-verified-dmd.sh "$COMPILER" ;;
+            ldc-*) bash qualification/toolchain/install-verified-ldc.sh "$COMPILER" ;;
+            *) echo "Unsupported compiler" >&2; exit 1 ;;
+          esac
 
       - name: Build core documentation
         shell: bash

@@ -37,10 +37,16 @@ jobs:
           sudo apt-get install -y libsodium-dev
           dpkg-query -W -f='${Version}\n' libsodium23
 
-      - name: Install D compiler
-        uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
-        with:
-          compiler: ${{ matrix.compiler }}
+      - name: Install verified Linux compiler
+        shell: bash
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          case "$COMPILER" in
+            dmd-*) bash qualification/toolchain/install-verified-dmd.sh "$COMPILER" ;;
+            ldc-*) bash qualification/toolchain/install-verified-ldc.sh "$COMPILER" ;;
+            *) echo "Unsupported compiler" >&2; exit 1 ;;
+          esac
 
       - name: Compiler and libsodium versions
         shell: bash
