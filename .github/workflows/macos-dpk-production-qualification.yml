@@ -27,6 +27,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Install D compiler
+        uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
+        with:
+          compiler: ${{ matrix.compiler }}
+
       - name: Require signing inputs
         shell: bash
         env:
@@ -58,6 +63,7 @@ jobs:
           import os
           from pathlib import Path
 
+          os.umask(0o077)
           temp = Path(os.environ["RUNNER_TEMP"])
           temp.joinpath("qualification.p12").write_bytes(
               base64.b64decode(os.environ["CERTIFICATE_B64"])
@@ -71,9 +77,14 @@ jobs:
         shell: bash
         env:
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_QUALIFICATION_CERTIFICATE_PASSWORD }}
+          BUNDLE_ID: ${{ inputs.bundle_id }}
         run: |
+          set -euo pipefail
+          [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo 'Invalid bundle identifier' >&2; exit 2; }
           KEYCHAIN="$RUNNER_TEMP/credentials-d-qualification.keychain-db"
           KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          printf 'QUALIFICATION_KEYCHAIN=%s\n' "$KEYCHAIN" >> "$GITHUB_ENV"
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
@@ -107,28 +118,13 @@ jobs:
           {
             echo "CREDENTIALS_D_MACOS_SIGNING_IDENTITY=$SIGNING_IDENTITY"
             echo "CREDENTIALS_D_MACOS_PROVISIONING_PROFILE=$RUNNER_TEMP/qualification.provisionprofile"
-            echo "CREDENTIALS_D_MACOS_BUNDLE_ID=${{ inputs.bundle_id }}"
-            echo "QUALIFICATION_KEYCHAIN=$KEYCHAIN"
+            echo "CREDENTIALS_D_MACOS_BUNDLE_ID=$BUNDLE_ID"
           } >> "$GITHUB_ENV"
-
-      - name: Install D compiler
-        uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
-        with:
-          compiler: ${{ matrix.compiler }}
 
       - name: Run strict provisioned-host qualification
         shell: bash
         run: |
           DC="$DC" bash qualification/macos-dpk-signed-host/run.sh
-
-      - name: Upload non-secret qualification receipt
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: macos-dpk-${{ matrix.compiler }}-${{ github.run_id }}
-          path: qualification-results/macos-dpk/
-          if-no-files-found: warn
-          retention-days: 30
 
       - name: Destroy temporary signing keychain
         if: always()
@@ -140,3 +136,13 @@ jobs:
           rm -f \
             "$RUNNER_TEMP/qualification.p12" \
             "$RUNNER_TEMP/qualification.provisionprofile"
+
+      - name: Upload non-secret qualification receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-dpk-${{ matrix.compiler }}-${{ github.run_id }}
+          path: qualification-results/macos-dpk/
+          if-no-files-found: warn
+          retention-days: 30
+
