@@ -60,16 +60,19 @@ def main():
     args = parser.parse_args()
     packages = []
     for line in run("dpkg-query", "-W", "-f",
-                    "${binary:Package}\\t${Version}\\t${Architecture}\\t${db:Status-Status}\\n").splitlines():
-        name, version, arch, status = line.split("\t")
+                    "${binary:Package}\\t${Version}\\t${Architecture}\\t${source:Package}\\t${source:Version}\\t${db:Status-Status}\\n").splitlines():
+        name, version, arch, source, source_version, status = line.split("\t")
         if status == "installed":
-            packages.append({"name": name, "version": version, "architecture": arch})
+            if not source or not source_version:
+                raise SystemExit(f"Missing source package metadata: {name}")
+            packages.append({"name": name, "version": version, "architecture": arch,
+                             "source_package": source, "source_version": source_version})
     names = {p["name"].split(":")[0] for p in packages}
     missing = set(args.require) - names
     if missing:
         raise SystemExit("Required packages absent: " + ", ".join(sorted(missing)))
     evidence = {
-        "schema": 2,
+        "schema": 3,
         "scope": "installed packages and optional ELF loader resolution; not a full SBOM or advisory clearance",
         "captured_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "commit": run("git", "rev-parse", "HEAD"),
