@@ -24,6 +24,8 @@ jobs:
             filename: ldc2-1.41.0-osx-x86_64.tar.xz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Verify native archive and reject modification
         shell: bash
         env:
