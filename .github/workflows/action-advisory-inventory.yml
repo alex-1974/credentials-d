@@ -1,0 +1,26 @@
+name: Action Advisory Inventory
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - '.github/workflows/**'
+      - 'qualification/action-advisory-inventory.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Query OSV for pinned action runtime lockfiles
+        run: python3 qualification/action-advisory-inventory.py action-advisory-evidence
+      - name: Retain raw responses and inventory
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: action-advisories-${{ github.run_id }}-${{ github.run_attempt }}
+          path: action-advisory-evidence/
+          retention-days: 90
+          if-no-files-found: error
