@@ -1,0 +1,55 @@
+name: Native LDC Archive Qualification
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'qualification/toolchain/**'
+      - '.github/workflows/native-ldc-archive-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            platform: windows-x64
+            filename: ldc2-1.41.0-windows-x64.7z
+          - os: macos-15-intel
+            platform: osx-x86_64
+            filename: ldc2-1.41.0-osx-x86_64.tar.xz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify native archive and reject modification
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          FILENAME: ${{ matrix.filename }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p native-ldc-evidence
+          url="https://github.com/ldc-developers/ldc/releases/download/v1.41.0/$FILENAME"
+          archive="$work/$FILENAME"
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 --max-time 300 --max-filesize 150000000 --output "$archive" "$url"
+          { git rev-parse HEAD; printf 'Source: %s\n' "$url"; python3 qualification/toolchain/verify-native-ldc-archive.py "$PLATFORM" "$archive"; } | tee native-ldc-evidence/verification.log
+          printf 'modified' >> "$archive"
+          if python3 qualification/toolchain/verify-native-ldc-archive.py "$PLATFORM" "$archive" > native-ldc-evidence/negative.log 2>&1; then
+            echo "Modified archive accepted" >&2
+            exit 1
+          fi
+          tr -d '\r' < native-ldc-evidence/negative.log | grep -Fx 'Archive digest mismatch'
+          cp qualification/toolchain/ldc-native-release-digests.json native-ldc-evidence/manifest.json
+      - name: Retain evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-ldc-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: native-ldc-evidence/
+          retention-days: 90
+          if-no-files-found: error
