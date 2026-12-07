@@ -43,11 +43,12 @@ jobs:
           COMPILER: ${{ matrix.compiler }}
         run: bash qualification/toolchain/install-verified-ldc.sh "$COMPILER"
 
-      - name: Install DMD (existing provenance policy)
+      - name: Install verified DMD
         if: startsWith(matrix.compiler, 'dmd-')
-        uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
-        with:
-          compiler: ${{ matrix.compiler }}
+        shell: bash
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: bash qualification/toolchain/install-verified-dmd.sh "$COMPILER"
 
       - name: Unit tests
         shell: bash
