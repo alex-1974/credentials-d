@@ -15,6 +15,7 @@ jobs:
   signed-host:
     name: Signed DPK / ${{ matrix.compiler }}
     runs-on: macos-15-intel
+    timeout-minutes: 30
 
     strategy:
       fail-fast: false
@@ -26,6 +27,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install verified native compiler
         shell: bash
@@ -72,10 +75,10 @@ jobs:
           os.umask(0o077)
           temp = Path(os.environ["RUNNER_TEMP"])
           temp.joinpath("qualification.p12").write_bytes(
-              base64.b64decode(os.environ["CERTIFICATE_B64"])
+              base64.b64decode(os.environ["CERTIFICATE_B64"], validate=True)
           )
           temp.joinpath("qualification.provisionprofile").write_bytes(
-              base64.b64decode(os.environ["PROFILE_B64"])
+              base64.b64decode(os.environ["PROFILE_B64"], validate=True)
           )
           PY
 
@@ -101,6 +104,7 @@ jobs:
             -P "$CERTIFICATE_PASSWORD" \
             -T /usr/bin/codesign \
             -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/qualification.p12"
 
           security set-key-partition-list \
             -S apple-tool:,apple:,codesign: \
@@ -108,12 +112,21 @@ jobs:
             -k "$KEYCHAIN_PASSWORD" \
             "$KEYCHAIN"
 
-          EXISTING="$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
-          security list-keychains -d user -s "$KEYCHAIN" $EXISTING
+          python3 - "$KEYCHAIN" <<'PY'
+          import json, os, shlex, subprocess, sys
+          from pathlib import Path
+          keychain = sys.argv[1]
+          original = shlex.split(subprocess.check_output(
+              ["security", "list-keychains", "-d", "user"], text=True))
+          os.umask(0o077)
+          Path(os.environ["RUNNER_TEMP"], "qualification-keychains.json").write_text(json.dumps(original))
+          subprocess.run(["security", "list-keychains", "-d", "user", "-s",
+                          keychain, *[p for p in original if p != keychain]], check=True)
+          PY
 
           SIGNING_IDENTITY="$(
             security find-identity -v -p codesigning "$KEYCHAIN" |
-              awk '/[0-9A-Fa-f]{40}/ {print $2; exit}'
+              awk 'length($2) == 40 && $2 ~ /^[0-9A-Fa-f]+$/ {if (++n == 1) id=$2} END {if (n == 1) print id; else exit 1}'
           )"
 
           test -n "$SIGNING_IDENTITY" || {
@@ -138,6 +151,15 @@ jobs:
         shell: bash
         run: |
           rc=0
+          if [[ -f "$RUNNER_TEMP/qualification-keychains.json" ]]; then
+            python3 - <<'PY' || rc=1
+          import json, os, subprocess
+          from pathlib import Path
+          p = Path(os.environ["RUNNER_TEMP"], "qualification-keychains.json")
+          subprocess.run(["security", "list-keychains", "-d", "user", "-s", *json.loads(p.read_text())], check=True)
+          p.unlink()
+          PY
+          fi
           if [[ -n "${QUALIFICATION_KEYCHAIN:-}" && -e "$QUALIFICATION_KEYCHAIN" ]]; then
             security delete-keychain "$QUALIFICATION_KEYCHAIN" || rc=1
           fi
