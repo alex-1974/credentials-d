@@ -10,6 +10,19 @@ import subprocess
 from pathlib import Path
 import urllib.request
 
+def fixed_source_versions(advisory, source):
+    """Return vendor-reported fixes for the exact Ubuntu ecosystem and source."""
+    fixed = set()
+    for affected in advisory.get("affected", []):
+        package = affected.get("package", {})
+        if package.get("ecosystem") != "Ubuntu:24.04:LTS" or package.get("name") != source:
+            continue
+        for affected_range in affected.get("ranges", []):
+            if affected_range.get("type") == "ECOSYSTEM":
+                fixed.update(event["fixed"] for event in affected_range.get("events", []) if "fixed" in event)
+    return sorted(fixed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inventory", type=Path)
@@ -111,14 +124,7 @@ def main():
         for item in findings:
             if item["id"] != advisory_id:
                 continue
-            fixed = set()
-            for affected in advisory.get("affected", []):
-                package = affected.get("package", {})
-                if package.get("ecosystem") != "Ubuntu:24.04:LTS" or package.get("name") != item["source_package"]:
-                    continue
-                for affected_range in affected.get("ranges", []):
-                    if affected_range.get("type") == "ECOSYSTEM":
-                        fixed.update(event["fixed"] for event in affected_range.get("events", []) if "fixed" in event)
+            fixed = fixed_source_versions(advisory, item["source_package"])
             item["reported_fixed_source_versions"] = sorted(fixed)
             print("Vendor fixed source versions:", item["source_package"], advisory_id,
                   ", ".join(sorted(fixed)) or "not reported")
