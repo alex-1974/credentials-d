@@ -76,9 +76,50 @@ def main():
             for vuln in result.get("vulns", []):
                 findings.append({"name":name,"version":version,"id":vuln["id"],
                                  "modified":vuln.get("modified")})
-    report = {"schema":1,"queried_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    # Keep publisher severity vectors verbatim; do not infer missing scores.
+    details = {}
+    detail_dir = out / "advisories"
+    detail_dir.mkdir()
+    for advisory_id in sorted({item["id"] for item in findings}):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", advisory_id):
+            raise RuntimeError("Unexpected advisory identifier")
+        raw = request("https://api.osv.dev/v1/vulns/" + advisory_id)
+        advisory = json.loads(raw)
+        if advisory.get("id") != advisory_id:
+            raise RuntimeError("Advisory response identity mismatch")
+        (detail_dir / (advisory_id + ".json")).write_bytes(raw)
+        details[advisory_id] = {
+            "summary": advisory.get("summary"),
+            "severity": advisory.get("severity", []),
+            "database_severity": advisory.get("database_specific", {}).get("severity"),
+            "aliases": advisory.get("aliases", []),
+            "withdrawn": advisory.get("withdrawn"),
+            "modified": advisory.get("modified"),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+    for item in findings:
+        item["actions"] = [
+            {"action": action["action"], "sha": action["sha"],
+             "paths": [dep["path"] for dep in action["dependencies"]
+                       if (dep["name"], dep["version"]) == (item["name"], item["version"])]}
+            for action in inventory
+            if any((dep["name"], dep["version"]) == (item["name"], item["version"])
+                   for dep in action["dependencies"])
+        ]
+        item["disposition"] = "unreviewed"
+    for action in inventory:
+        action["advisory_ids"] = sorted({item["id"] for item in findings
+            if any(a["action"] == action["action"] and a["sha"] == action["sha"]
+                   for a in item["actions"])})
+        print(action["action"], "distinct advisory IDs:", len(action["advisory_ids"]))
+    print("Distinct advisory records:", len(details))
+    print("Publisher severity counts:", json.dumps({
+        severity: sum((d["database_severity"] or "UNKNOWN") == severity for d in details.values())
+        for severity in sorted({d["database_severity"] or "UNKNOWN" for d in details.values()})
+    }, sort_keys=True))
+    report = {"schema":2,"queried_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),
               "scope":"non-dev upstream lockfile entries; not actual bundle SBOM or exploitability assessment",
-              "actions":inventory,"unique_versions":len(ordered),"findings":findings}
+              "actions":inventory,"unique_versions":len(ordered),"findings":findings,"advisories":details}
     (out / "report.json").write_text(json.dumps(report,indent=2)+"\n")
     print(f"Actions: {len(inventory)}; unique package versions: {len(ordered)}; advisory matches: {len(findings)}")
     for item in findings:
