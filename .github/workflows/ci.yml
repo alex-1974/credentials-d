@@ -30,6 +30,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test native dependency ownership parsing
+        run: python3 qualification/test-dependency-inventory.py
+
       - name: Install verified Linux compiler
         shell: bash
         env:

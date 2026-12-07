@@ -15,6 +15,22 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=60).strip()
 
 
+def parse_package_owners(output):
+    """Parse dpkg-query -S ownership records, excluding diversion metadata."""
+    owners = set()
+    for line in output.splitlines():
+        if line.startswith(("diversion by ", "local diversion ")):
+            continue
+        names, separator, filename = line.partition(": ")
+        if not separator or not filename.startswith("/"):
+            raise ValueError(f"Unexpected dpkg ownership record: {line}")
+        for name in names.split(", "):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+(?::[a-z0-9][a-z0-9-]*)?", name):
+                raise ValueError(f"Invalid dpkg package owner: {name}")
+            owners.add(name)
+    return owners
+
+
 def linked_evidence(binary):
     # Only use ldd on locally built qualification executables, never user inputs.
     binary = binary.resolve(strict=True)
@@ -40,9 +56,10 @@ def linked_evidence(binary):
                 candidates.add("/usr" + candidate)
         for candidate in sorted(candidates):
             result = subprocess.run(["dpkg-query", "-S", candidate], text=True,
-                                    capture_output=True, timeout=30)
+                                    capture_output=True, timeout=30,
+                                    env={**os.environ, "LC_ALL": "C"})
             if result.returncode == 0:
-                owners.update(line.split(": ", 1)[0] for line in result.stdout.splitlines())
+                owners.update(parse_package_owners(result.stdout))
         libraries.append({"loader_path": str(path), "resolved_path": str(resolved),
                           "package_owners": sorted(owners)})
     if not libraries:
