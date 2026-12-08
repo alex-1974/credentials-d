@@ -42,3 +42,18 @@ All three inventories resolve libgcc_s.so.1 (libgcc-s1:amd64); none resolves lib
 Vault Core resolves libsodium, libm, libgcc_s, libc and the ELF loader. Secret Service resolves libsecret, GIO/GObject/GLib/GModule, libgcrypt, libmount and other dependencies, but no direct libdbus shared library in this executable inventory. The separately launched D-Bus service remains in scope; absence from the executable loader list is not a D-Bus advisory clearance. FIDO2 resolves libcrypto.so.3 but not libssl.so.3; TLS/DTLS-only findings require separate component and reachability confirmation. AES-SIV and EVP encoding findings remain in scope for libcrypto review.
 
 The two older archives contain schema-1 native advisory reports, not full vendor advisory records. No new vendor severity or applicability conclusion is inferred from them. DMD archives and actual daemon executable dependencies still require review.
+
+## Additional verified LDC backend archives
+
+- Encrypted Vault: run 47944411526, artifact 16113929404, SHA256 5d94e8cc0435b53c0047a353b979200e676e71e72c79bb59f57afdf41da92be5.
+- Secret Service: run 47944411532, artifact 16115644024, SHA256 10bd206fca9519d4a0409cddd4cf3caea70be363d6992bfd25a1bf2e164db50a.
+
+Both downloaded ZIP hashes and internal linked-dependencies.json hashes matched the corresponding metadata and report. Inspected ELF mappings and original advisory details (not just summary fields, which are absent in these Ubuntu records).
+
+Encrypted Vault: 13 matches, gcc-14 maps to libgcc-s1 and glibc to libc6. Secret Service: 21 matches; same GCC and libc mapping, plus GLib (libglib, libgio, libgobject, libgmodule), util-linux (libblkid1, libmount1), and required dbus-x11. No libstdc++ in either observed ELF closure. The six GCC component mismatch candidates therefore apply to all three observed LDC test executable closures, not necessarily static code or other consumers.
+
+UBUNTU-CVE-2026-78410 describes privileged mount(8) restricted bind-mount behavior. Observed util-linux libraries do not establish use of that executable or affected operation. Additional component/operation mismatch candidate; remains OPEN pending caller analysis.
+
+D-Bus findings -120749, -128886, -128987 concern daemon monitoring, nonce-tcp transport and socket write handling respectively. D-Bus is an external service dependency, so absence of libdbus from ELF does not establish non-applicability. The four GLib records remain OPEN; three original details are truncated in the archived records, requiring fuller vendor evidence. -86469 concerns g_file_replace destination replacement.
+
+Across the historical 27 residual IDs, nine distinct IDs now have component/operation mismatch evidence (six GCC, two systemd, one util-linux). All remain OPEN. The evidence covers LDC qualification executables only; DMD archive inspection, static code and external service closure remain outstanding.
