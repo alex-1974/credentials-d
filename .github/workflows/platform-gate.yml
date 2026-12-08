@@ -111,6 +111,10 @@ jobs:
             dub build --build=ddox --compiler="$DC" --force
           )
 
+      - name: Optimized native protected-memory qualification
+        shell: bash
+        run: dub run --root=qualification/protected-memory --build=release --compiler="$DC" --force
+
       - name: Release build
         shell: bash
         run: dub build --build=release --compiler="$DC" --force
