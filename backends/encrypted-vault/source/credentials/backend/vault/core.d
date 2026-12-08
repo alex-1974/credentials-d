@@ -613,9 +613,15 @@ VaultCoreStatus decryptPayload(
         header.payloadCipherOffset + header.payloadCipherLength
     ];
 
-    plaintext = new ubyte[expectedLength];
-
+    // Build non-secret associated data before allocating plaintext.
     auto ad = buildPayloadAd(ns, header.vaultId);
+
+    plaintext = new ubyte[expectedLength];
+    scope(failure)
+    {
+        zero(plaintext);
+        plaintext = null;
+    }
 
     ulong actualLength;
     const rc = crypto_aead_xchacha20poly1305_ietf_decrypt(
@@ -994,6 +1000,15 @@ VaultCoreStatus openPayload(
 {
     plaintext = null;
     records = null;
+
+    // Ownership transfers only on a successful return. Also wipe when
+    // parsing/allocation throws after authenticated plaintext is produced.
+    scope(failure)
+    {
+        if (plaintext !is null) zero(plaintext);
+        plaintext = null;
+        records = null;
+    }
 
     auto status = parseHeader(image, ns, header);
     if (status != VaultCoreStatus.ok)
@@ -1987,6 +2002,15 @@ VaultCoreStatus openPayloadUnlocked(
 {
     plaintext = null;
     records = null;
+
+    // Ownership transfers only on a successful return. Also wipe when
+    // parsing/allocation throws after authenticated plaintext is produced.
+    scope(failure)
+    {
+        if (plaintext !is null) zero(plaintext);
+        plaintext = null;
+        records = null;
+    }
 
     if (session is null || !session.unlocked)
         return VaultCoreStatus.locked;
