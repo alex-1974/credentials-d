@@ -190,6 +190,44 @@ jobs:
           free -m
           dub run --root=qualification/vault-kdf-benchmark --compiler="$DC" --force -- "$work/benchmark.vault" 1
 
+      - name: Isolated release KDF benchmark evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          out="$RUNNER_TEMP/credentials-dependencies/kdf-benchmark"
+          mkdir -p "$out"
+          {
+            uname -a; lscpu; free -m; "$DC" --version; dub --version
+            dpkg-query -W libsodium23
+            printf '\nProcess cgroup membership and mounts:\n'
+            cat /proc/self/cgroup
+            grep -E ' - cgroup2? ' /proc/self/mountinfo || true
+            printf '\nProcess resource limits:\n'
+            cat /proc/self/limits
+            printf '\nVisible root cgroup limits (not necessarily effective process limits):\n'
+            for limit in /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory/memory.limit_in_bytes /sys/fs/cgroup/cpu/cpu.cfs_quota_us /sys/fs/cgroup/cpu/cpu.cfs_period_us /sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us /sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us; do
+              if test -r "$limit"; then
+                printf '%s: ' "$limit"
+                cat "$limit"
+              else
+                printf '%s: unavailable\n' "$limit"
+              fi
+            done
+          } > "$out/host.txt"
+          dub build --root=qualification/vault-kdf-benchmark --compiler="$DC" --build=release --force
+          exe="$(find qualification/vault-kdf-benchmark -maxdepth 1 -type f -executable -name '*benchmark*' -print)"
+          test -f "$exe"
+          sha256sum "$exe" > "$out/executable.sha256"
+          for mode in 64:3 128:3 256:3 512:3 64:5 128:5 unlock; do
+            stem="${mode//:/-}"
+            /usr/bin/time -v -o "$out/$stem.time" timeout 180s "$exe" "$work/$stem.vault" 10 "$mode" > "$out/$stem.csv"
+            test "$(grep -Ec '^(native|vault_unlock),' "$out/$stem.csv")" -eq 10
+            cat "$out/$stem.csv" "$out/$stem.time"
+          done
+
       - name: Vault header fuzz target builds
         shell: bash
         run: |
