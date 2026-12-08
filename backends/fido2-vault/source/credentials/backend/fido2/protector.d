@@ -7,7 +7,6 @@ import credentials.backend.memory.protected_pages : ProtectedPages, PageProtecti
 
 import core.exception : onOutOfMemoryError;
 import core.stdc.stdlib : free, malloc;
-import core.volatile : volatileStore;
 version (Posix)
 {
     import core.sys.posix.dlfcn : RTLD_LAZY, dlclose, dlopen, dlsym;
@@ -841,17 +840,12 @@ version (linux)
             return CredentialStatus.invalidInput;
 
         ubyte[protectorSaltBytes] salt;
-        ubyte[32] wrappingKey;
+        enum size_t wrappingKeyBytes = 32;
+        ProtectedPages wrappingKey;
+        if (!wrappingKey.allocate(wrappingKeyBytes, PageProtection.bestEffort))
+            return CredentialStatus.storageFailure;
+        scope(exit) wrappingKey.clear();
         bool secretReceived;
-
-        scope(exit)
-        {
-            foreach (i; 0 .. wrappingKey.length)
-                volatileStore(
-                    wrappingKey.ptr + i,
-                    cast(ubyte)0
-                );
-        }
 
         if (!secureRandomBytes(salt[]))
             return CredentialStatus.storageFailure;
@@ -865,11 +859,14 @@ version (linux)
             salt[],
             (scope const(ubyte)[] secret) @safe
             {
-                if (secret.length != wrappingKey.length ||
+                if (secret.length != wrappingKeyBytes ||
                     secretReceived)
                     return;
 
-                wrappingKey[] = secret[];
+                wrappingKey.withBytes((scope ubyte[] bytes) @safe
+                {
+                    bytes[] = secret[];
+                });
                 secretReceived = true;
             },
             binding
@@ -891,7 +888,7 @@ version (linux)
                     requestedSalt[] != salt[])
                     return CredentialStatus.invalidInput;
 
-                visitor(wrappingKey[]);
+                wrappingKey.withReadBytes(visitor);
                 return CredentialStatus.ok;
             };
 
