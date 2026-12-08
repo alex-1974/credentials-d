@@ -57,3 +57,12 @@ UBUNTU-CVE-2026-78410 describes privileged mount(8) restricted bind-mount behavi
 D-Bus findings -120749, -128886, -128987 concern daemon monitoring, nonce-tcp transport and socket write handling respectively. D-Bus is an external service dependency, so absence of libdbus from ELF does not establish non-applicability. The four GLib records remain OPEN; three original details are truncated in the archived records, requiring fuller vendor evidence. -86469 concerns g_file_replace destination replacement.
 
 Across the historical 27 residual IDs, nine distinct IDs now have component/operation mismatch evidence (six GCC, two systemd, one util-linux). All remain OPEN. The evidence covers LDC qualification executables only; DMD archive inspection, static code and external service closure remain outstanding.
+
+## DMD cross-check
+
+Downloaded and independently inspected the three DMD ZIP archives:
+- Encrypted Vault 16114099208: SHA256 10e6d1ed2d0fe0d049bafb50d4864f15629eac81b3c36da291239a93cc8fad81.
+- Secret Service 16116486535: SHA256 8171851604ae2c59ce67c96559d34d00348752afb14fddf22e21979e63019ce2.
+- FIDO2 16116446406: SHA256 892707c014207a07f3008666ff6710dd4a6302ae89a36e71f7bef65f8607b897.
+
+All three archive hashes match previously retrieved GitHub metadata. All three SHA256 hashes of linked-dependencies.json match their native-advisories/report.json inventory_sha256. Source/version/binary-package lists agree with the corresponding LDC reports; finding counts are 13, 21 and 19 respectively. GCC maps to libgcc-s1 only in all six inventories, systemd to libudev1 in FIDO2, util-linux to libblkid1/libmount1 in Secret Service. DMD archive inspection is now complete for this run. Static linkage, dynamically loaded code and external service closure remain unqualified; no disposition is changed to non-applicable.
