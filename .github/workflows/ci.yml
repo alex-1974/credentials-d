@@ -107,11 +107,26 @@ jobs:
         shell: bash
         run: dub build --build=ddox --compiler="$DC" --force
 
-      - name: SecretBuffer reentrant clear fail-stop (synthetic only)
+      - name: Secret memory reentrant release fail-stop (synthetic only)
         shell: bash
         run: |
           dub run --root=qualification/secret-reentrancy --compiler="$DC" --build=release --force
-          python3 -c 'import subprocess,signal; p=subprocess.run(["qualification/secret-reentrancy/secret-reentrancy-qualification","--reentrant-clear"],capture_output=True,text=True); print(p.stdout); assert p.returncode == -signal.SIGABRT and "reentrant clear armed" in p.stdout and "UNEXPECTED RETURN" not in p.stdout; print("reentrant clear fail-stop PASS")'
+          python3 - <<'PY'
+          import resource
+          import signal
+          import subprocess
+          resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+          binary = "qualification/secret-reentrancy/secret-reentrancy-qualification"
+          for mode in ("--reentrant-clear", "--reentrant-reset", "--pages-clear",
+                       "--pages-replace", "--pages-write-clear"):
+              p = subprocess.run([binary, mode], capture_output=True, text=True, timeout=15)
+              print(p.stdout, p.stderr)
+              if (p.returncode != -signal.SIGABRT or
+                      f"reentrant armed: {mode}" not in p.stdout or
+                      "UNEXPECTED RETURN" in p.stdout):
+                  raise SystemExit(f"{mode}: expected armed SIGABRT, got {p.returncode}")
+              print(f"{mode}: PASS")
+          PY
 
       - name: Optimized protected-memory qualification
         shell: bash
