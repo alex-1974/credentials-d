@@ -1,0 +1,3 @@
+name "secret-reentrancy-qualification"
+targetType "executable"
+dependency "credentials-d" path="../.."

@@ -107,6 +107,11 @@ jobs:
         shell: bash
         run: dub build --build=ddox --compiler="$DC" --force
 
+      - name: SecretBuffer reentrant clear baseline (synthetic only)
+        shell: bash
+        run: |
+          dub run --root=qualification/secret-reentrancy --compiler="$DC" --build=release --force
+
       - name: Optimized protected-memory qualification
         shell: bash
         run: |
