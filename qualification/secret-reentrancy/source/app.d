@@ -4,6 +4,7 @@ import credentials.backend.memory.protected_pages : ProtectedPages, PageProtecti
 
 import credentials : SecretBuffer;
 import std.exception : enforce;
+import std.algorithm.mutation : move;
 import std.stdio : writeln, stdout;
 
 private void armed(string mode) @trusted
@@ -31,6 +32,23 @@ private final class PageOwner
     }
 }
 
+// Explicit lifetime operations are confined to this synthetic test harness.
+private void destroySecret(ref SecretBuffer value) @trusted
+{
+    destroy(value);
+}
+
+private void destroyPages(ref ProtectedPages value) @trusted
+{
+    destroy(value);
+}
+
+private void moveAndClear(ref SecretBuffer value) @trusted
+{
+    auto moved = move(value);
+    moved.clear();
+}
+
 void main(string[] args)
 {
     auto owner = new Owner;
@@ -41,6 +59,20 @@ void main(string[] args)
             enforce(bytes.length == 3, "invalid initial borrow");
             armed(args[1]);
             aliasOwner.secret.clear();
+            writeln("UNEXPECTED RETURN");
+        });
+        return;
+    }
+    if (args.length == 2 && (args[1] == "--secret-destroy" ||
+        args[1] == "--secret-move-clear"))
+    {
+        owner.secret.withBytes((scope const(ubyte)[] bytes) @safe {
+            enforce(bytes.length == 3, "invalid initial borrow");
+            armed(args[1]);
+            if (args[1] == "--secret-destroy")
+                destroySecret(aliasOwner.secret);
+            else
+                moveAndClear(aliasOwner.secret);
             writeln("UNEXPECTED RETURN");
         });
         return;
@@ -57,7 +89,8 @@ void main(string[] args)
         return;
     }
     if (args.length == 2 && (args[1] == "--pages-clear" ||
-        args[1] == "--pages-replace" || args[1] == "--pages-write-clear"))
+        args[1] == "--pages-replace" || args[1] == "--pages-write-clear" ||
+        args[1] == "--pages-destroy"))
     {
         auto pages = new PageOwner;
         auto aliasPages = pages;
@@ -74,6 +107,8 @@ void main(string[] args)
                 armed(args[1]);
                 if (args[1] == "--pages-clear")
                     aliasPages.value.clear();
+                else if (args[1] == "--pages-destroy")
+                    destroyPages(aliasPages.value);
                 else
                 {
                     const ubyte[2] replacement = [4, 5];
@@ -89,6 +124,13 @@ void main(string[] args)
             enforce(inner == outer, "nested borrow mismatch");
         });
         enforce(outer.length == 3, "outer borrow invalid");
+    });
+    // A different allocation may be released during an active borrow.
+    auto independent = new Owner;
+    owner.secret.withBytes((scope const(ubyte)[] bytes) @safe {
+        independent.secret.clear();
+        enforce(independent.secret.empty && bytes.length == 3,
+            "independent release must not invalidate the borrow");
     });
     bool caught;
     try
