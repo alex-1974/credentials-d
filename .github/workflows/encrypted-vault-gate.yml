@@ -249,6 +249,21 @@ jobs:
         run: |
           dub run --root=tests/encrypted-vault-posix-integration --build=release --compiler="$DC" --force
 
+      - name: Consumer protection policy under actual zero memlock quota
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import resource
+          import subprocess
+          resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+          resource.setrlimit(resource.RLIMIT_MEMLOCK, (0, 0))
+          binary = "tests/encrypted-vault-posix-integration/credentials-d-encrypted-vault-posix-integration"
+          p = subprocess.run([binary, "--zero-memlock"], capture_output=True, text=True, timeout=90)
+          print(p.stdout, p.stderr)
+          if p.returncode != 0 or "consumer zero memlock policy qualification PASS" not in p.stdout:
+              raise SystemExit("consumer policy qualification failed")
+          PY
+
       - name: Inventory assertion call sites for review
         shell: bash
         run: |

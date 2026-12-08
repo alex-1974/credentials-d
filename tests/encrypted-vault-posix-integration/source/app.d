@@ -63,7 +63,7 @@ private void makeOwnerOnly(string path)
     ) == 0);
 }
 
-void main()
+void main(string[] args)
 {
     const root = buildPath(
         tempDir(),
@@ -88,6 +88,55 @@ void main()
         SecretBuffer(cast(const(ubyte)[]) "correct test passphrase");
     auto wrongPassphrase =
         SecretBuffer(cast(const(ubyte)[]) "wrong test passphrase");
+
+    if (args.length == 2 && args[1] == "--zero-memlock")
+    {
+        EncryptedCredentialVault strict;
+        foreach (policy; [VaultKeyProtection.requireLock,
+            VaultKeyProtection.requireLockAndDumpExclusion])
+        {
+            enforce(EncryptedCredentialVault.createNew(vaultPath, ns, passphrase,
+                policy, strict) == CredentialStatus.storageFailure);
+            enforce(strict is null && !vaultPath.exists);
+        }
+        EncryptedCredentialVault best;
+        enforce(EncryptedCredentialVault.createNew(vaultPath, ns, passphrase,
+            best) == CredentialStatus.ok);
+        enforce(!best.isLocked && !best.keyProtectionEvidence.locked,
+            "positive control: best effort must work without lock");
+        ubyte[32] wrapping;
+        wrapping[] = 0xA5;
+        VaultWrappingKeySource source =
+            (scope const ubyte[protectorSaltBytes], scope SecretCallback visitor) @safe {
+                visitor(wrapping[]);
+                return CredentialStatus.ok;
+            };
+        VaultUnlockMethod envelope;
+        enforce(createVaultUnlockMethodForStore(best, "test-protector",
+            cast(const(ubyte)[]) "quota-test", source, envelope) == CredentialStatus.ok);
+        best.lock();
+        foreach (policy; [VaultKeyProtection.requireLock,
+            VaultKeyProtection.requireLockAndDumpExclusion])
+        {
+            enforce(EncryptedCredentialVault.openExisting(vaultPath, ns, policy,
+                strict) == CredentialStatus.ok);
+            enforce(strict.unlock(passphrase) == CredentialStatus.storageFailure);
+            enforce(strict.isLocked && !strict.keyProtectionEvidence.locked &&
+                !strict.keyProtectionEvidence.dumpExcluded);
+            enforce(unlockVaultWithEnvelope(strict, envelope, source) ==
+                CredentialStatus.storageFailure);
+            enforce(strict.isLocked && !strict.keyProtectionEvidence.locked &&
+                !strict.keyProtectionEvidence.dumpExcluded);
+        }
+        enforce(best.unlock(passphrase) == CredentialStatus.ok);
+        best.lock();
+        enforce(unlockVaultWithEnvelope(best, envelope, source) == CredentialStatus.ok);
+        enforce(!best.keyProtectionEvidence.locked);
+        best.lock();
+        writeln("consumer zero memlock policy qualification PASS");
+        return;
+    }
+    enforce(args.length == 1, "unexpected arguments");
 
     EncryptedCredentialVault store;
     enforce(EncryptedCredentialVault.createNew(

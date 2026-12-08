@@ -49,6 +49,12 @@ private void moveAndClear(ref SecretBuffer value) @trusted
     moved.clear();
 }
 
+private void moveAndClearPages(ref ProtectedPages value) @trusted
+{
+    auto moved = move(value);
+    moved.clear();
+}
+
 // Synthetic microbenchmark, not a consumer workload or a performance gate.
 private void benchmark()
 {
@@ -158,7 +164,8 @@ void main(string[] args)
     }
     if (args.length == 2 && (args[1] == "--pages-clear" ||
         args[1] == "--pages-replace" || args[1] == "--pages-write-clear" ||
-        args[1] == "--pages-destroy"))
+        args[1] == "--pages-destroy" ||
+        args[1] == "--pages-move-clear"))
     {
         auto pages = new PageOwner;
         auto aliasPages = pages;
@@ -177,6 +184,8 @@ void main(string[] args)
                     aliasPages.value.clear();
                 else if (args[1] == "--pages-destroy")
                     destroyPages(aliasPages.value);
+                else if (args[1] == "--pages-move-clear")
+                    moveAndClearPages(aliasPages.value);
                 else
                 {
                     const ubyte[2] replacement = [4, 5];
