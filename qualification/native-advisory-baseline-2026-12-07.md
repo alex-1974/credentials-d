@@ -28,18 +28,29 @@ Candidate evidence: PR #112 head a2a67d7428022f873d579d97baaf01af666d9182, merge
 | glibc | 2.39-0ubuntu8.12 | UBUNTU-CVE-2026-121758 | FIDO2 Vault, Secret Service, Vault Core | OPEN |
 | glibc | 2.39-0ubuntu8.12 | UBUNTU-CVE-2026-124024 | FIDO2 Vault, Secret Service, Vault Core | OPEN |
 | glibc | 2.39-0ubuntu8.12 | UBUNTU-CVE-2026-126765 | FIDO2 Vault, Secret Service, Vault Core | OPEN |
-| openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-107493 | FIDO2 Vault | OPEN |
-| openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-107496 | FIDO2 Vault | OPEN |
+| openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-107493 | FIDO2 Vault | REMEDIATED IN UBUNTU CI (#115) |
+| openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-107496 | FIDO2 Vault | REMEDIATED IN UBUNTU CI (#115) |
 | openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-120665 | FIDO2 Vault | OPEN |
 | openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-120666 | FIDO2 Vault | OPEN |
 | openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-121481 | FIDO2 Vault | OPEN |
-| openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-121482 | FIDO2 Vault | OPEN |
-| openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-84786 | FIDO2 Vault | OPEN |
+| openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-121482 | FIDO2 Vault | REMEDIATED IN UBUNTU CI (#115) |
+| openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-84786 | FIDO2 Vault | REMEDIATED IN UBUNTU CI (#115) |
 | openssl | 3.0.13-0ubuntu3.16 | UBUNTU-CVE-2026-95690 | FIDO2 Vault | OPEN |
-| openssl | 3.0.13-0ubuntu3.16 | USN-9466-1 | FIDO2 Vault | OPEN |
+| openssl | 3.0.13-0ubuntu3.16 | USN-9466-1 | FIDO2 Vault | REMEDIATED IN UBUNTU CI (#115) |
 | systemd | 255.4-1ubuntu8.19 | UBUNTU-CVE-2026-121876 | FIDO2 Vault | OPEN |
 | systemd | 255.4-1ubuntu8.19 | UBUNTU-CVE-2026-40228 | FIDO2 Vault | OPEN |
 | util-linux | 2.39.3-9ubuntu6.7 | UBUNTU-CVE-2026-78410 | Secret Service | OPEN |
+
+## Remediation update — 2026-12-08
+
+PR #115 merged as 91d111a33a459e7c5f6d772c235a7185bc2a4b6a. Both FIDO2 jobs in run 47944411472 reported libssl3t64 3.0.13-0ubuntu3.18, 9 source versions, 19 matches and the successful targeted advisory absence check. Five baseline IDs above were removed; four OpenSSL CVE IDs remain. This is Ubuntu CI remediation only, not a consumer-wide guarantee. The baseline versions remain historical. 27 baseline IDs remain open.
+
+- [LDC job](https://github.com/alex-1974/credentials-d/actions/runs/47944411472/job/147065987038)
+- [DMD job](https://github.com/alex-1974/credentials-d/actions/runs/47944411472/job/147065987297)
+- DMD artifact 16116446406, SHA256 892707c014207a07f3008666ff6710dd4a6302ae89a36e71f7bef65f8607b897
+- LDC artifact 16114863518, SHA256 1ae97dc597679daf4c45165b98d4f291106e92a9181a7af75b780174611dbb89
+
+Artifact metadata and job logs verified; archive contents not independently inspected. Other findings remain OPEN. No exception granted.
 
 ## Evidence
 
