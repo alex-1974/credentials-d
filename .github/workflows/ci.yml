@@ -118,7 +118,8 @@ jobs:
           resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
           binary = "qualification/secret-reentrancy/secret-reentrancy-qualification"
           for mode in ("--reentrant-clear", "--reentrant-reset", "--pages-clear",
-                       "--pages-replace", "--pages-write-clear"):
+                       "--pages-replace", "--pages-write-clear", "--secret-destroy",
+                       "--secret-move-clear", "--pages-destroy"):
               p = subprocess.run([binary, mode], capture_output=True, text=True, timeout=15)
               print(p.stdout, p.stderr)
               if (p.returncode != -signal.SIGABRT or
