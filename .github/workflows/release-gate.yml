@@ -52,6 +52,16 @@ jobs:
           COMPILER: ${{ matrix.compiler }}
         run: bash qualification/toolchain/install-verified-dmd.sh "$COMPILER"
 
+      - name: Install verified fixed DUB for the controlled Linux comparison
+        shell: bash
+        run: bash qualification/toolchain/install-verified-dub.sh
+
+      - name: Record actual compiler and build-tool identity
+        shell: bash
+        run: |
+          "$DC" --version
+          dub --version
+
       - name: Unit tests
         shell: bash
         run: dub test --compiler="$DC" --force
