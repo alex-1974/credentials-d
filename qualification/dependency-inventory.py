@@ -31,6 +31,17 @@ def parse_package_owners(output):
     return owners
 
 
+def symbol_evidence(path):
+    """Observe static/dynamic ELF symbol records, not runtime reachability."""
+    path = path.resolve(strict=True)
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"sha256": digest,
+            "dynamic_section": run("readelf", "-dW", str(path)),
+            "symbol_tables": run("readelf", "-Ws", str(path)),
+            "symbol_versions": run("readelf", "-VW", str(path))}
+
+
 def linked_evidence(binary):
     # Only use ldd on locally built qualification executables, never user inputs.
     binary = binary.resolve(strict=True)
@@ -61,12 +72,14 @@ def linked_evidence(binary):
             if result.returncode == 0:
                 owners.update(parse_package_owners(result.stdout))
         libraries.append({"loader_path": str(path), "resolved_path": str(resolved),
-                          "package_owners": sorted(owners)})
+                          "package_owners": sorted(owners),
+                          "elf": symbol_evidence(resolved)})
     if not libraries:
         raise SystemExit("No resolved shared libraries found")
     with binary.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    return {"binary": str(binary), "sha256": digest, "ldd": output, "libraries": libraries}
+    return {"binary": str(binary), "sha256": digest, "ldd": output, "libraries": libraries,
+            "elf": symbol_evidence(binary)}
 
 
 def main():
@@ -90,7 +103,7 @@ def main():
         raise SystemExit("Required packages absent: " + ", ".join(sorted(missing)))
     evidence = {
         "schema": 3,
-        "scope": "installed packages and optional ELF loader resolution; not a full SBOM or advisory clearance",
+        "scope": "installed packages, optional ELF loader resolution and symbol records; not a full SBOM or reachability proof",
         "captured_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "commit": run("git", "rev-parse", "HEAD"),
         "platform": platform.platform(),
