@@ -489,6 +489,10 @@ bool deriveKekBytes(
     ref ubyte[vaultKeyBytes] kek
 ) @trusted
 {
+    // Output must never retain stale or partially derived key material.
+    bool derived;
+    scope(exit) if (!derived) zeroFixed(kek);
+
     const profile = KdfProfile(ops, memBytes);
     if (!tryAdmitKdf(profile))
         return false;
@@ -497,7 +501,7 @@ bool deriveKekBytes(
     const(char)* passwordPtr =
         bytes.length == 0 ? null : cast(const(char)*)bytes.ptr;
 
-    return crypto_pwhash(
+    derived = crypto_pwhash(
         kek.ptr,
         kek.length,
         passwordPtr,
@@ -507,6 +511,7 @@ bool deriveKekBytes(
         cast(size_t)memBytes,
         crypto_pwhash_alg_argon2id13()
     ) == 0;
+    return derived;
 }
 
 bool deriveKek(
@@ -517,6 +522,10 @@ bool deriveKek(
     ref ubyte[vaultKeyBytes] kek
 ) @trusted
 {
+    // Output must never retain stale or partially derived key material.
+    bool derived;
+    scope(exit) if (!derived) zeroFixed(kek);
+
     if (passphrase.empty || !validKdf(ops, memBytes))
         return false;
 
@@ -532,7 +541,28 @@ bool deriveKek(
         );
     });
 
-    return success;
+    derived = success;
+    return derived;
+}
+
+@("failed KDF requests clear caller-owned key output")
+unittest
+{
+    ubyte[pwhashSaltBytes] salt;
+    ubyte[vaultKeyBytes] key;
+    ubyte[vaultKeyBytes] cleared;
+    auto password = SecretBuffer(cast(const(ubyte)[]) "synthetic-kdf-output");
+    key[] = 0xa5;
+    assert(!deriveKekBytes(cast(const(ubyte)[]) "synthetic", salt, 0,
+        64UL * 1024 * 1024, key));
+    assert(key == cleared);
+    key[] = 0xa5;
+    assert(!deriveKek(password, salt, 0, 64UL * 1024 * 1024, key));
+    assert(key == cleared);
+    SecretBuffer empty;
+    key[] = 0xa5;
+    assert(!deriveKek(empty, salt, 3, 64UL * 1024 * 1024, key));
+    assert(key == cleared);
 }
 
 VaultCoreStatus unwrapKey(
