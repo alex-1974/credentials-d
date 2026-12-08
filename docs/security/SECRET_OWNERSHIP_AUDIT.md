@@ -27,3 +27,39 @@ Paths abbreviated relative to their backend source trees. No real secrets used.
 5. Update PROTECTED_MEMORY.md with verified newer qualification evidence, preserving platform and process-compromise limitations.
 
 Do not claim universal memory protection or infer native zeroization from a release function. Issue #80 and release qualification #85 remain open.
+
+## Follow-up evidence — 2026-12-08
+
+Develop baseline: 36bae58499cfd0e24765ae7ea9b56a40bfd7e69e. PRs #126–#130 integrated after exact-head
+software gates passed. Exception cleanup, rotation ownership transfer,
+KDF output cleanup, protected FIDO2 enrollment wrapping key and opt-in
+retained-key policy are implemented. The public policy does not cover all
+temporary plaintext. See PROTECTED_MEMORY.md for qualification receipts.
+
+### Native ownership: targeted upstream source review
+
+| Upstream source | Git blob SHA | Observed cleanup |
+| --- | --- | --- |
+| libfido2 1.14.0 src/assert.c | 39d63bc9a1746ccbf5338d17c878fa5598e77b57 | fido_assert_free calls reset_rx, which resets each statement hmac_secret blob |
+| libfido2 1.17.0 src/cred.c | 80178c709c829dd79843b473f865edb1e6668056 | fido_cred_free calls reset_rx, which resets hmac_secret |
+| libfido2 1.14.0 and 1.17.0 src/blob.c | b431f49a00fc9a304caf9a6cfa18198e1f3f0f06 | fido_blob_reset invokes freezero for the allocation and explicit_bzero for its descriptor |
+
+Sources: https://github.com/Yubico/libfido2/blob/1.14.0/src/assert.c ,
+https://github.com/Yubico/libfido2/blob/1.17.0/src/cred.c ,
+https://github.com/Yubico/libfido2/blob/1.14.0/src/blob.c and
+https://github.com/Yubico/libfido2/blob/1.17.0/src/blob.c .
+Retrieved tagged source files through GitHub, not inferred from free alone.
+This establishes source-level intent for these specific native output
+objects; it does not verify distributor patches, compatibility freezero
+implementation, optimized binaries, PIN/transport scratch or all native copies.
+Do not cast away const or independently free a borrowed native pointer.
+Keep existing scope-exit owner release. Platform service internals remain
+outside the local wipe guarantee; SecretValue unref and CFRelease alone
+are not evidence of zeroization.
+
+### Residual qualification
+
+Review move/destructor reentrancy, deterministic exceptional cleanup and
+strict-policy failure under actual resource limits at the consumer boundary.
+Retain platform/architecture-specific evidence and physical FIDO2 regression
+requirements. No universal memory-protection claim or release admission.
