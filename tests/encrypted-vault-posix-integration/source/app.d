@@ -19,7 +19,7 @@ import credentials :
     SecretCallback;
 import credentials.vault :
     EncryptedCredentialVault,
-    VaultUnlockMethod;
+    VaultUnlockMethod, VaultKeyProtection;
 import credentials.backend.vault.posix_protector :
     createVaultUnlockMethodForStore,
     unlockVaultWithEnvelope;
@@ -137,6 +137,25 @@ void main()
 
     enforce(store.unlock(passphrase) == CredentialStatus.ok);
     enforce(!store.isLocked);
+
+    enforce(!store.keyProtectionEvidence.locked || !store.isLocked);
+    // Strict policies either establish actual native evidence or fail closed.
+    EncryptedCredentialVault strict;
+    enforce(EncryptedCredentialVault.openExisting(vaultPath, ns,
+        VaultKeyProtection.requireLockAndDumpExclusion, strict) == CredentialStatus.ok);
+    enforce(strict.isLocked && !strict.keyProtectionEvidence.locked &&
+        !strict.keyProtectionEvidence.dumpExcluded);
+    const strictStatus = strict.unlock(passphrase);
+    if (strictStatus == CredentialStatus.ok)
+        enforce(strict.keyProtectionEvidence.locked && strict.keyProtectionEvidence.dumpExcluded);
+    else
+        enforce(strictStatus == CredentialStatus.storageFailure && strict.isLocked);
+    strict.lock();
+    enforce(!strict.keyProtectionEvidence.locked && !strict.keyProtectionEvidence.dumpExcluded);
+    EncryptedCredentialVault invalid;
+    enforce(EncryptedCredentialVault.openExisting(vaultPath, ns,
+        cast(VaultKeyProtection)99, invalid) == CredentialStatus.invalidInput);
+    enforce(invalid is null);
 
     // Reopen through a new store object.
     EncryptedCredentialVault reopened;

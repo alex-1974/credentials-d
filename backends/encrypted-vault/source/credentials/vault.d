@@ -27,5 +27,5 @@ public import credentials.backend.vault.protector :
 version (linux)
 {
     public import credentials.backend.vault.posix_store :
-        EncryptedCredentialVault;
+        EncryptedCredentialVault, VaultKeyProtection, VaultKeyProtectionEvidence;
 }
