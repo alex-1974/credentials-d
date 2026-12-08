@@ -6,6 +6,7 @@ module credentials.secret;
 import core.exception : onOutOfMemoryError;
 import core.stdc.stdlib : free, malloc;
 import core.volatile : volatileStore;
+import credentials.backend.memory.active_borrow : ActiveBorrow, enterBorrow, leaveBorrow, requireUnborrowed;
 
 /**
  * Buffer for a password, token or other credential value.
@@ -14,6 +15,9 @@ import core.volatile : volatileStore;
  * withBytes() only when an API actually needs the bytes, and keep that work
  * inside the callback.
  *
+ * Owners must not be accessed concurrently without external synchronization.
+ * Reentrant destruction or replacement of an actively borrowed allocation
+ * terminates the process rather than invalidating a live view.
  * SecretBuffer cannot be copied accidentally. Call clear() when the
  * application no longer needs the value and wants to release it immediately.
  *
@@ -110,6 +114,9 @@ struct SecretBuffer
         if (data_ !is null)
             view = data_[0 .. length_];
 
+        ActiveBorrow borrow;
+        enterBorrow(borrow, data_);
+        scope(exit) leaveBorrow(borrow);
         callback(view);
     }
 
@@ -127,6 +134,7 @@ struct SecretBuffer
             return;
         }
 
+        requireUnborrowed(data_);
         secureZero(data_, length_);
         free(data_);
 
@@ -144,6 +152,7 @@ struct SecretBuffer
      */
     package(credentials) void reset(scope const(ubyte)[] source) scope @trusted
     {
+        requireUnborrowed(data_);
         ubyte* next;
         if (source.length != 0)
         {

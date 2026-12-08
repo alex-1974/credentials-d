@@ -5,6 +5,7 @@ module credentials.backend.memory.protected_pages;
 
 import core.volatile : volatileStore;
 import core.stdc.stdlib : abort;
+import credentials.backend.memory.active_borrow : ActiveBorrow, enterBorrow, leaveBorrow, requireUnborrowed;
 
 version (Windows)
 {
@@ -145,6 +146,9 @@ struct ProtectedPages
         scope @trusted
     {
         assert(visitor !is null);
+        ActiveBorrow borrow;
+        enterBorrow(borrow, data_);
+        scope(exit) leaveBorrow(borrow);
         visitor(data_ is null ? null : data_[0 .. length_]);
     }
 
@@ -153,6 +157,9 @@ struct ProtectedPages
         const scope @trusted
     {
         assert(visitor !is null);
+        ActiveBorrow borrow;
+        enterBorrow(borrow, data_);
+        scope(exit) leaveBorrow(borrow);
         visitor(data_ is null ? null : data_[0 .. length_]);
     }
 
@@ -160,6 +167,7 @@ struct ProtectedPages
     bool replace(scope const(ubyte)[] source, PageProtection policy)
         scope @trusted nothrow @nogc
     {
+        requireUnborrowed(data_);
         ProtectedPages next;
         if (!next.allocate(source.length, policy))
             return false;
@@ -183,6 +191,7 @@ struct ProtectedPages
     {
         if (data_ is null)
             return;
+        requireUnborrowed(data_);
         wipeProtectedBytes(data_[0 .. length_]);
 
         // Wipe before releasing the lock and mapping.

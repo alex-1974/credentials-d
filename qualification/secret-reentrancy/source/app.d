@@ -2,10 +2,8 @@ module app;
 
 import credentials : SecretBuffer;
 import std.exception : enforce;
-import std.stdio : writeln;
+import std.stdio : writeln, stdout;
 
-// Use a separate owner alias to test reentrant mutation rather than scope escape.
-// No access to the borrowed bytes after clear, and no real credentials.
 private final class Owner
 {
     SecretBuffer secret;
@@ -16,17 +14,37 @@ private final class Owner
     }
 }
 
-void main() @safe
+void main(string[] args)
 {
     auto owner = new Owner;
     auto aliasOwner = owner;
-    bool cleared;
-    owner.secret.withBytes((scope const(ubyte)[] bytes) @safe {
-        enforce(bytes.length == 3, "invalid initial borrow");
-        aliasOwner.secret.clear();
-        cleared = aliasOwner.secret.empty;
-        // Never dereference bytes after the attempted clear.
+    if (args.length == 2 && args[1] == "--reentrant-clear")
+    {
+        owner.secret.withBytes((scope const(ubyte)[] bytes) @safe {
+            enforce(bytes.length == 3, "invalid initial borrow");
+            writeln("reentrant clear armed");
+            stdout.flush();
+            aliasOwner.secret.clear();
+            writeln("UNEXPECTED RETURN");
+        });
+        return;
+    }
+    enforce(args.length == 1, "unexpected arguments");
+    owner.secret.withBytes((scope const(ubyte)[] outer) @safe {
+        aliasOwner.secret.withBytes((scope const(ubyte)[] inner) @safe {
+            enforce(inner == outer, "nested borrow mismatch");
+        });
+        enforce(outer.length == 3, "outer borrow invalid");
     });
-    enforce(cleared, "baseline reentrant clear did not occur");
-    writeln("BASELINE: reentrant clear returned during active SecretBuffer borrow");
+    bool caught;
+    try
+        owner.secret.withBytes((scope const(ubyte)[] bytes) @safe {
+            throw new Exception("synthetic callback exception");
+        });
+    catch (Exception e)
+        caught = true;
+    enforce(caught, "callback did not throw");
+    owner.secret.clear();
+    enforce(owner.secret.empty, "clear after unwind failed");
+    writeln("nested borrow and exception unwind PASS");
 }

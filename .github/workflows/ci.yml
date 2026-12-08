@@ -107,10 +107,11 @@ jobs:
         shell: bash
         run: dub build --build=ddox --compiler="$DC" --force
 
-      - name: SecretBuffer reentrant clear baseline (synthetic only)
+      - name: SecretBuffer reentrant clear fail-stop (synthetic only)
         shell: bash
         run: |
           dub run --root=qualification/secret-reentrancy --compiler="$DC" --build=release --force
+          python3 -c 'import subprocess,signal; p=subprocess.run(["qualification/secret-reentrancy/secret-reentrancy-qualification","--reentrant-clear"],capture_output=True,text=True); print(p.stdout); assert p.returncode == -signal.SIGABRT and "reentrant clear armed" in p.stdout and "UNEXPECTED RETURN" not in p.stdout; print("reentrant clear fail-stop PASS")'
 
       - name: Optimized protected-memory qualification
         shell: bash
