@@ -1,0 +1,5 @@
+    Starting Performing "release" build using ldc-1.42.0 for x86_64.
+    Building credentials-d ~master: building configuration [library]
+source/credentials/memory_store.d(149,25): Deprecation: using the result of a cast from `const(string)` to `string` as an lvalue will become `@system` in a future release
+        records_.remove(key);
+                        ^
