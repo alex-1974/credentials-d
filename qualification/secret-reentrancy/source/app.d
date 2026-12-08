@@ -4,6 +4,12 @@ import credentials : SecretBuffer;
 import std.exception : enforce;
 import std.stdio : writeln, stdout;
 
+private void armed() @trusted
+{
+    writeln("reentrant clear armed");
+    stdout.flush();
+}
+
 private final class Owner
 {
     SecretBuffer secret;
@@ -22,8 +28,7 @@ void main(string[] args)
     {
         owner.secret.withBytes((scope const(ubyte)[] bytes) @safe {
             enforce(bytes.length == 3, "invalid initial borrow");
-            writeln("reentrant clear armed");
-            stdout.flush();
+            armed();
             aliasOwner.secret.clear();
             writeln("UNEXPECTED RETURN");
         });
