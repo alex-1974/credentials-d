@@ -1309,15 +1309,17 @@ VaultCoreStatus prepareV1PasswordMigration(
     return VaultCoreStatus.ok;
 }
 
-// Revalidate the authoritative image on every v2 session access.
-VaultCoreStatus verifyV2SessionPayload(
+// Private authenticated ownership transfer. The caller must install a wipe
+// guard before calling; no plaintext is transferred on failure.
+private VaultCoreStatus decryptV2SessionPayload(
     scope const(ubyte)[] image, CredentialNamespace ns,
-    VaultSession session, scope SecretCallback visitor) @safe
+    VaultSession session, out ubyte[] output) @safe
 {
+    output = null;
     import credentials.backend.vault.v2_framing : V2Layout, inspectV2Framing;
     import credentials.backend.vault.v2_encoding : buildV2PayloadAAD;
     if (session is null || !session.unlocked) return VaultCoreStatus.locked;
-    if (visitor is null || !ns.valid) return VaultCoreStatus.invalidInput;
+    if (!ns.valid) return VaultCoreStatus.invalidInput;
     V2Layout layout;
     if (!inspectV2Framing(image, layout) ||
         image[100 .. layout.manifestOffset] != cast(const(ubyte)[])ns.serialize())
@@ -1342,7 +1344,8 @@ VaultCoreStatus verifyV2SessionPayload(
         return VaultCoreStatus.corruptData;
     }
     auto plaintext = new ubyte[layout.payloadLength - aeadTagBytes];
-    scope(exit) zero(plaintext);
+    bool transferred;
+    scope(exit) if (!transferred) zero(plaintext);
     bool authenticated;
     session.withKey((scope const(ubyte)[] key) @trusted {
         ulong actual;
@@ -1357,6 +1360,23 @@ VaultCoreStatus verifyV2SessionPayload(
         session.clear();
         return VaultCoreStatus.corruptData;
     }
+    output = plaintext;
+    transferred = true;
+    return VaultCoreStatus.ok;
+}
+
+// Revalidate the authoritative image on every v2 session access. The
+// callback receives only a scoped view; plaintext is wiped even if it throws.
+VaultCoreStatus verifyV2SessionPayload(
+    scope const(ubyte)[] image, CredentialNamespace ns,
+    VaultSession session, scope SecretCallback visitor) @safe
+{
+    if (session is null || !session.unlocked) return VaultCoreStatus.locked;
+    if (visitor is null || !ns.valid) return VaultCoreStatus.invalidInput;
+    ubyte[] plaintext;
+    scope(exit) if (plaintext !is null) zero(plaintext);
+    const status = decryptV2SessionPayload(image, ns, session, plaintext);
+    if (status != VaultCoreStatus.ok) return status;
     visitor(plaintext);
     return VaultCoreStatus.ok;
 }
@@ -1375,12 +1395,11 @@ VaultCoreStatus prepareV2PasswordRotation(
         return VaultCoreStatus.invalidInput;
     ubyte[16] id;
     id[] = source[32 .. 48];
-    // Use a scoped plaintext copy so no password reference escapes into a
-    // retained delegate. The copy is explicitly wiped on every exit.
+    // Transfer the authenticated plaintext allocation directly into this
+    // scope; do not duplicate it or capture the password in a delegate.
     ubyte[] plain;
     scope(exit) { if (plain !is null) zero(plain); }
-    auto status = verifyV2SessionPayload(source, ns, session,
-        (scope const(ubyte)[] bytes) @safe { plain = bytes.dup; });
+    auto status = decryptV2SessionPayload(source, ns, session, plain);
     if (status != VaultCoreStatus.ok) return status;
     ubyte[] next;
     status = createV2PasswordImage(ns, id, destinationPassword, plain, next);
@@ -1630,6 +1649,15 @@ unittest
     assert(verifyV2SessionPayload(target, ns, session,
         (scope const(ubyte)[] bytes) @safe { called = bytes == payload; }) == VaultCoreStatus.ok);
     assert(called);
+
+    // A corrupted source must not transfer plaintext or yield a candidate.
+    // The session is invalidated just as with ordinary v2 verification.
+    auto tampered = target.dup;
+    tampered[$ - 1] ^= 1;
+    ubyte[] rejected;
+    assert(prepareV2PasswordRotation(tampered, ns, session, oldPassword, rejected)
+        == VaultCoreStatus.corruptData);
+    assert(rejected is null && !session.unlocked);
 }
 
 @("migration authorization is bound to the exact session admission")
