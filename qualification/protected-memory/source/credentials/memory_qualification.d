@@ -40,6 +40,42 @@ void main(string[] args)
         foreach (value; bytes)
             enforce(value == 0, "optimized wipe failed");
     });
+    // Independently check the mapping's actual kernel flags on Linux.
+    version (linux)
+    {
+        import std.file : readText;
+        import std.string : splitLines, split, startsWith;
+        import std.conv : to;
+        import std.algorithm.searching : canFind;
+        size_t address;
+        pages.withBytes((scope ubyte[] bytes) @trusted {
+            address = cast(size_t)bytes.ptr;
+        });
+        bool found, checked;
+        foreach (line; readText("/proc/self/smaps").splitLines)
+        {
+            auto words = line.split;
+            if (words.length == 0) continue;
+            auto range = words[0].split("-");
+            if (range.length == 2 && words.length >= 5)
+            {
+                auto low = to!size_t(range[0], 16);
+                auto high = to!size_t(range[1], 16);
+                found = address >= low && address < high;
+                if (found)
+                    enforce(high - address >= 4097, "mapping does not cover test bytes");
+            }
+            else if (found && line.startsWith("VmFlags:"))
+            {
+                enforce(words.canFind("lo") == pages.evidence.locked, "kernel lock flag mismatch");
+                enforce(words.canFind("dd") == pages.evidence.dumpExcluded, "kernel dump flag mismatch");
+                checked = true;
+                break;
+            }
+        }
+        enforce(checked, "mapping flags not found in smaps");
+        writeln("kernel mapping flags qualification PASS");
+    }
     writeln("locked=", pages.evidence.locked,
         " dumpExcluded=", pages.evidence.dumpExcluded);
     pages.clear();
