@@ -49,8 +49,76 @@ private void moveAndClear(ref SecretBuffer value) @trusted
     moved.clear();
 }
 
+// Synthetic microbenchmark, not a consumer workload or a performance gate.
+private void benchmark()
+{
+    import std.datetime.stopwatch : StopWatch, AutoStart;
+    import core.volatile : volatileStore;
+    import credentials.backend.memory.active_borrow :
+        ActiveBorrow, enterBorrow, leaveBorrow, requireUnborrowed;
+
+    enum iterations = 1_000_000;
+    ubyte[64] synthetic;
+    ubyte sink;
+    auto secret = SecretBuffer(synthetic[]);
+    scope(exit) secret.clear();
+
+    // Same callback for the direct and guarded paths; volatile output prevents
+    // the compiler from eliminating the work in optimized builds.
+    scope void delegate(scope const(ubyte)[]) @safe visitor =
+        (scope const(ubyte)[] bytes) @trusted {
+            volatileStore(&sink, bytes[0]);
+        };
+
+    void sample(string name, int depth, int mode)
+    {
+        ActiveBorrow[64] frames;
+        foreach (i; 0 .. depth)
+            enterBorrow(frames[i], &synthetic[i]);
+        scope(exit)
+            foreach_reverse (i; 0 .. depth)
+                leaveBorrow(frames[i]);
+
+        auto watch = StopWatch(AutoStart.yes);
+        foreach (i; 0 .. iterations)
+        {
+            final switch (mode)
+            {
+                case 0: visitor(synthetic[]); break;
+                case 1: secret.withBytes(visitor); break;
+                case 2: requireUnborrowed(&sink); break;
+            }
+        }
+        watch.stop();
+        writeln(name, ",", depth, ",", iterations, ",", watch.peek.total!"nsecs");
+    }
+
+    writeln("case,depth,iterations,elapsed_ns");
+    foreach (round; 0 .. 8)
+    {
+        // First round retained as warm-up evidence; alternate direct/guarded.
+        if (round % 2 == 0)
+        {
+            sample("direct", 0, 0);
+            sample("withBytes", 0, 1);
+        }
+        else
+        {
+            sample("withBytes", 0, 1);
+            sample("direct", 0, 0);
+        }
+        foreach (depth; [0, 1, 4, 16, 64])
+            sample("requireUnborrowed", depth, 2);
+    }
+}
+
 void main(string[] args)
 {
+    if (args.length == 2 && args[1] == "--benchmark")
+    {
+        benchmark();
+        return;
+    }
     auto owner = new Owner;
     auto aliasOwner = owner;
     if (args.length == 2 && args[1] == "--reentrant-clear")

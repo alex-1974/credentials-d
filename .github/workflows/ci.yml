@@ -129,6 +129,37 @@ jobs:
               print(f"{mode}: PASS")
           PY
 
+      - name: Borrow guard timing evidence (non-threshold)
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=qualification/secret-reentrancy/secret-reentrancy-qualification
+          echo "commit=$(git rev-parse HEAD)"
+          uname -a
+          lscpu
+          "$DC" --version
+          sha256sum "$binary"
+          timeout 60 "$binary" --benchmark | tee /tmp/borrow-timing.csv
+          python3 - <<'PY'
+          import csv
+          import statistics
+          from collections import defaultdict
+          groups = defaultdict(list)
+          with open("/tmp/borrow-timing.csv") as f:
+              for row in csv.DictReader(f):
+                  n = int(row["iterations"])
+                  elapsed = int(row["elapsed_ns"])
+                  if n != 1000000 or elapsed <= 0:
+                      raise SystemExit("invalid timing sample")
+                  groups[(row["case"], int(row["depth"]))].append(elapsed / n)
+          expected = {("direct", 0), ("withBytes", 0)} | {
+              ("requireUnborrowed", d) for d in (0, 1, 4, 16, 64)}
+          if set(groups) != expected or any(len(v) != 8 for v in groups.values()):
+              raise SystemExit("incomplete timing evidence")
+          for key, values in sorted(groups.items()):
+              print(key, "median ns/op (excluding warmup):", statistics.median(values[1:]))
+          PY
+
       - name: Optimized protected-memory qualification
         shell: bash
         run: |
