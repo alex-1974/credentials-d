@@ -21,8 +21,13 @@ extern(C) nothrow @nogc
 
 void main(string[] args)
 {
-    if (args.length != 3)
-        throw new Exception("usage: vault-kdf-benchmark fresh-vault-path samples");
+    if (args.length != 3 && args.length != 4)
+        throw new Exception("usage: vault-kdf-benchmark fresh-vault-path samples [all|unlock|64:3|128:3|256:3|512:3|64:5|128:5]");
+    const mode = args.length == 4 ? args[3] : "all";
+    if (mode != "all" && mode != "unlock" && mode != "64:3" &&
+        mode != "128:3" && mode != "256:3" && mode != "512:3" &&
+        mode != "64:5" && mode != "128:5")
+        throw new Exception("invalid benchmark mode");
     const path = args[1];
     const samples = to!uint(args[2]);
     if (samples == 0 || samples > 100 || exists(path))
@@ -39,6 +44,8 @@ void main(string[] args)
     const uint[2][] profiles = [[64,3],[128,3],[256,3],[512,3],[64,5],[128,5]];
     foreach (profile; profiles)
     {
+        if (mode != "all" && mode != to!string(profile[0]) ~ ":" ~ to!string(profile[1]))
+            continue;
         foreach (sample; 0 .. samples + 1)
         {
             StopWatch sw;
@@ -56,6 +63,9 @@ void main(string[] args)
                     sample, sw.peek.total!"usecs");
         }
     }
+
+    if (mode != "all" && mode != "unlock")
+        return;
 
     auto secret = SecretBuffer(cast(const(ubyte)[])password);
     auto ns = CredentialNamespace("org.example.kdfbenchmark");
