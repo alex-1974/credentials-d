@@ -222,9 +222,10 @@ jobs:
           test -f "$exe"
           sha256sum "$exe" > "$out/executable.sha256"
           for mode in 64:3 128:3 256:3 512:3 64:5 128:5 unlock; do
-            /usr/bin/time -v -o "$out/$mode.time" timeout 180s "$exe" "$work/$mode.vault" 10 "$mode" > "$out/$mode.csv"
-            test "$(grep -Ec '^(native|vault_unlock),' "$out/$mode.csv")" -eq 10
-            cat "$out/$mode.csv" "$out/$mode.time"
+            stem="${mode//:/-}"
+            /usr/bin/time -v -o "$out/$stem.time" timeout 180s "$exe" "$work/$stem.vault" 10 "$mode" > "$out/$stem.csv"
+            test "$(grep -Ec '^(native|vault_unlock),' "$out/$stem.csv")" -eq 10
+            cat "$out/$stem.csv" "$out/$stem.time"
           done
 
       - name: Vault header fuzz target builds
