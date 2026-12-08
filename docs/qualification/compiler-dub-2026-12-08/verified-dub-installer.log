@@ -1,0 +1,29 @@
+/home/alexander/.cache/credentials-fixed-dub-installer/verified-dmd.xTngYDof/archive.tar.xz: OK
+gpg: keybox '/home/alexander/.cache/credentials-fixed-dub-installer/verified-dmd.xTngYDof/gnupg/pubring.kbx' created
+gpg: key AB8FE924C2F7E724: 5 signatures not checked due to missing keys
+gpg: /home/alexander/.cache/credentials-fixed-dub-installer/verified-dmd.xTngYDof/gnupg/trustdb.gpg: trustdb created
+gpg: key AB8FE924C2F7E724: public key "Martin Nowak (dawg) <me@dawg.eu>" imported
+gpg: key 5004F0FAD051576D: public key "Vladimir Panteleev <gpg@thecybershadow.net>" imported
+gpg: key 2055F76601A36FB0: 5 signatures not checked due to missing keys
+gpg: key 2055F76601A36FB0: public key "Sebastian Wilzbach <seb@wilzba.ch>" imported
+gpg: key 65394AFEF4A68565: public key "DLang Nightly (bot) <builder@nightlies.dlang.org>" imported
+gpg: key BCDD73FFC3EB6146: public key "Martin Nowak <code@dawg.eu>" imported
+gpg: key 4CF5FA5326CC62EB: public key "Iain Buclaw <ibuclaw@gdcproject.org>" imported
+gpg: key 82C52E37A8BC8393: public key "Martin Nowak <code@dawg.eu>" imported
+gpg: key 710592E7FB7AF6CA: public key "Dennis Korpel <dkorpel@gmail.com>" imported
+gpg: Total number processed: 8
+gpg:               imported: 8
+gpg: no ultimately trusted keys found
+gpgv: Signature made Mon Mar 31 13:29:30 2025 CEST
+gpgv:                using RSA key F3F896F3274BBD9BBBA59058710592E7FB7AF6CA
+gpgv: Good signature from "Dennis Korpel <dkorpel@gmail.com>"
+[GNUPG:] NEWSIG
+[GNUPG:] KEY_CONSIDERED F3F896F3274BBD9BBBA59058710592E7FB7AF6CA 0
+[GNUPG:] SIG_ID ULr3hlDvUaTSUyfVHEiHewiH8NE 2025-03-31 1743420570
+[GNUPG:] GOODSIG 710592E7FB7AF6CA Dennis Korpel <dkorpel@gmail.com>
+[GNUPG:] VALIDSIG F3F896F3274BBD9BBBA59058710592E7FB7AF6CA 2025-03-31 1743420570 0 4 0 1 8 00 F3F896F3274BBD9BBBA59058710592E7FB7AF6CA
+Verified dmd-2.111.0 linux-x86_64 SHA-256 63bd32222b51a406e365904aea6761cd4de3cb1de02f003a370b5961196caa77
+DMD64 D Compiler v2.111.0
+Copyright (C) 1999-2025 by The D Language Foundation, All Rights Reserved written by Walter Bright
+DUB version 1.40.0, built on Mar 31 2025
+DUB version 1.40.0, built on Mar 31 2025

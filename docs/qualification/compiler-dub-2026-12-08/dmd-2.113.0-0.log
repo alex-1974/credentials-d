@@ -6,4 +6,4 @@ source/credentials/memory_store.d(149,25): Deprecation: using the result of a ca
                         ^
      Linking credentials-d-test-library
      Running credentials-d-test-library 
-7 modules passed unittests
+8 modules passed unittests

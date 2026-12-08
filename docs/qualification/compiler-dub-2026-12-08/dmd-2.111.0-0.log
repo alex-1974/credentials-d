@@ -3,4 +3,4 @@
     Building credentials-d ~master: building configuration [credentials-d-test-library]
      Linking credentials-d-test-library
      Running credentials-d-test-library 
-7 modules passed unittests
+8 modules passed unittests

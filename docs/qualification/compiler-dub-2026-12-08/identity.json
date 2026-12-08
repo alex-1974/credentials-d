@@ -1,7 +1,9 @@
 {
-  "base": "fba75e377540e726ce42e6496a46dcbcb7842116",
+  "base": "9cf5b1aea905e0b4b2666243211418eb24d6ec27",
+  "candidate": "a7aabc4d290a248341f5ed812d1bdc143d5721a1",
   "dub": "DUB version 1.40.0, built on Mar 31 2025",
   "source_sha256": {
+    "source/credentials/backend/memory/protected_pages.d": "55924f151012f3bc2abb9a288141ae394458d30da447503794b45a7301b80270",
     "source/credentials/handle.d": "429ad2780935bda6ed33013667f73d85a9aa295905e0f1eaf95031caa4db720c",
     "source/credentials/memory_store.d": "a9a85189f0441a234ef04b8b9a8950b5c7d158c619dd93fda4afb86705fd526c",
     "source/credentials/namespace.d": "96b189f5c5eb81b64645bf28ca8295a73d2d6dd6037eca6727f4762e3f2c58af",
