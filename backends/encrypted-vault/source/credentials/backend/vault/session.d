@@ -15,8 +15,8 @@ alias VaultKeyVisitor =
  *
  * The user's passphrase is never retained. The key bytes live in
  * isolated non-GC pages and are explicitly cleared by lock().
- * Locking and dump exclusion are best effort; mapping failure is fatal
- * to unlock. No fallback to ordinary heap memory.
+ * Locking and dump exclusion follow the selected retained-key policy;
+ * mapping failure or an unmet strict policy is fatal to unlock. No fallback to ordinary heap memory.
  *
  * Because this object is GC-managed, consumers must not rely on class
  * finalization for prompt key destruction. EncryptedCredentialVault
@@ -25,6 +25,12 @@ alias VaultKeyVisitor =
 final class VaultSession
 {
     private ProtectedPages key_;
+    private PageProtection protectionPolicy_ = PageProtection.bestEffort;
+
+    this(PageProtection policy = PageProtection.bestEffort) @safe
+    {
+        protectionPolicy_ = policy;
+    }
     private ubyte[16] vaultId_;
     private bool unlocked_;
     private bool version2_;
@@ -49,7 +55,7 @@ final class VaultSession
         scope const ubyte[16] vaultId
     ) @safe
     {
-        if (admissionEpoch_ == ulong.max || key.length != 32 || !key_.replace(key, PageProtection.bestEffort))
+        if (admissionEpoch_ == ulong.max || key.length != 32 || !key_.replace(key, protectionPolicy_))
             return false;
         vaultId_[] = vaultId[];
         ++admissionEpoch_;
@@ -69,7 +75,7 @@ final class VaultSession
         foreach (b; vaultId) if (b != 0) validId = true;
         foreach (b; generation) if (b != 0) validGeneration = true;
         if (admissionEpoch_ == ulong.max || !validId || !validGeneration || policyRevision == 0 ||
-            key.length != 32 || !key_.replace(key, PageProtection.bestEffort))
+            key.length != 32 || !key_.replace(key, protectionPolicy_))
             return false;
         vaultId_[] = vaultId[];
         generation_[] = generation[];

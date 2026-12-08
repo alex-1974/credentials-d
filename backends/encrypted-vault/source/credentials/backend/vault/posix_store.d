@@ -24,6 +24,7 @@ import credentials.backend.vault.posix_file :
     readVaultImage,
     replaceVaultImage;
 import credentials.backend.vault.session : VaultSession;
+import credentials.backend.memory.protected_pages : PageProtection;
 import credentials.backend.vault.sodium : vaultKeyBytes;
 import credentials.handle : CredentialHandle;
 import credentials.namespace : CredentialNamespace;
@@ -38,6 +39,21 @@ import credentials.store :
     StoreMobility,
     StoreProtection,
     StoreUnlockModel;
+
+/** Requested protection of the retained session key only. */
+enum VaultKeyProtection
+{
+    bestEffort,
+    requireLock,
+    requireLockAndDumpExclusion
+}
+
+/** Observed native protection of the currently retained key. */
+struct VaultKeyProtectionEvidence
+{
+    bool locked;
+    bool dumpExcluded;
+}
 
 /**
  * CredentialStore backed by one encrypted vault file.
@@ -78,11 +94,11 @@ final class EncryptedCredentialVault : CredentialStore
     private VaultSession session_;
     private string handlePrefix_;
 
-    private this(string path, CredentialNamespace ns) @safe
+    private this(string path, CredentialNamespace ns, VaultKeyProtection policy) @safe
     {
         path_ = path;
         namespace_ = ns;
-        session_ = new VaultSession;
+        session_ = new VaultSession(cast(PageProtection)policy);
     }
 
     /**
@@ -120,9 +136,17 @@ final class EncryptedCredentialVault : CredentialStore
         out EncryptedCredentialVault result
     ) @safe
     {
+        return createNew(path, ns, passphrase, VaultKeyProtection.bestEffort, result);
+    }
+
+    /** Create with an explicit retained-key memory policy. */
+    static CredentialStatus createNew(string path, CredentialNamespace ns,
+        scope ref const SecretBuffer passphrase, VaultKeyProtection policy,
+        out EncryptedCredentialVault result) @safe
+    {
         result = null;
 
-        if (!validPath(path) || !ns.valid || passphrase.empty)
+        if (!validProtectionPolicy(policy) || !validPath(path) || !ns.valid || passphrase.empty)
             return CredentialStatus.invalidInput;
 
         ubyte[] image;
@@ -137,12 +161,10 @@ final class EncryptedCredentialVault : CredentialStore
         if (fileStatus != VaultFileStatus.ok)
             return mapFileForAccess(fileStatus);
 
-        fileStatus = createVaultImage(path, image);
-        if (fileStatus != VaultFileStatus.ok)
-            return mapCreateFile(fileStatus);
-
-        auto candidate =
-            new EncryptedCredentialVault(path, ns);
+        // Admit the requested protection before publishing a new file.
+        auto candidate = new EncryptedCredentialVault(path, ns, policy);
+        bool published;
+        scope(exit) if (!published) candidate.lock();
 
         coreStatus = unlockVaultSession(
             image,
@@ -154,7 +176,11 @@ final class EncryptedCredentialVault : CredentialStore
             return mapCore(coreStatus);
 
         candidate.refreshHandlePrefix();
+        fileStatus = createVaultImage(path, image);
+        if (fileStatus != VaultFileStatus.ok)
+            return mapCreateFile(fileStatus);
         result = candidate;
+        published = true;
         return CredentialStatus.ok;
     }
 
@@ -193,9 +219,16 @@ final class EncryptedCredentialVault : CredentialStore
         out EncryptedCredentialVault result
     ) @safe
     {
+        return openExisting(path, ns, VaultKeyProtection.bestEffort, result);
+    }
+
+    /** Open locked with an explicit policy for subsequent key admission. */
+    static CredentialStatus openExisting(string path, CredentialNamespace ns,
+        VaultKeyProtection policy, out EncryptedCredentialVault result) @safe
+    {
         result = null;
 
-        if (!validPath(path) || !ns.valid)
+        if (!validProtectionPolicy(policy) || !validPath(path) || !ns.valid)
             return CredentialStatus.invalidInput;
 
         VaultFileLock fileLock;
@@ -214,7 +247,7 @@ final class EncryptedCredentialVault : CredentialStore
         if (coreStatus != VaultCoreStatus.ok)
             return mapCore(coreStatus);
 
-        result = new EncryptedCredentialVault(path, ns);
+        result = new EncryptedCredentialVault(path, ns, policy);
         return CredentialStatus.ok;
     }
 
@@ -298,6 +331,25 @@ final class EncryptedCredentialVault : CredentialStore
         {
             return !session_.unlocked;
         }
+    }
+
+    /** Actual retained-key protection; both flags are false when locked.
+     * Not a guarantee about temporary buffers, native copies or future unlocks.
+     */
+    @property VaultKeyProtectionEvidence keyProtectionEvidence() const @safe
+    {
+        synchronized (this)
+        {
+            const evidence = session_.protection;
+            return VaultKeyProtectionEvidence(evidence.locked, evidence.dumpExcluded);
+        }
+    }
+
+    private static bool validProtectionPolicy(VaultKeyProtection policy) @safe pure nothrow @nogc
+    {
+        return policy == VaultKeyProtection.bestEffort ||
+            policy == VaultKeyProtection.requireLock ||
+            policy == VaultKeyProtection.requireLockAndDumpExclusion;
     }
 
     override @property CredentialNamespace credentialNamespace() const
