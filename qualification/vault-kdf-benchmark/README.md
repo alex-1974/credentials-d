@@ -31,3 +31,13 @@ are scheduling-dependent, not a proof of maximum simultaneous derivations;
 the independent admission-boundary tests remain mandatory. GNU time peak RSS
 includes setup, warmup and all worker threads. No production costs or limits
 are changed. Use a fresh private directory and remove all generated files.
+
+## Controlled native allocation failure (Linux)
+
+Mode `constrained` creates and locks a synthetic vault, then temporarily lowers
+its process soft RLIMIT_AS to current mapped virtual bytes plus 16 MiB. The
+64 MiB Argon2 allocation is expected to fail. The original limit is restored
+before checking failure status and three successive successful unlocks. This
+is address-space exhaustion, not a physical RAM or cgroup OOM test. A runner
+that cannot establish the controlled limit fails the test rather than skipping.
+Use one sample and a fresh path. CI runs in a separate process with a timeout.

@@ -110,11 +110,78 @@ private void concurrentUnlock(string path, uint samples, uint count)
     writeln("concurrent unlock qualification PASS");
 }
 
+// Linux-only controlled address-space exhaustion. Keep the hard limit
+// unchanged so the original soft limit can be restored in the same process.
+version (linux)
+private void constrainedUnlock(string path)
+{
+    import core.sys.posix.sys.resource : rlimit, getrlimit, setrlimit, RLIMIT_AS;
+    import std.exception : enforce;
+    import std.file : readText;
+    import std.string : split;
+    import core.sys.posix.unistd : sysconf, _SC_PAGESIZE;
+
+    enum string password = "public-constrained-benchmark-password";
+    auto secret = SecretBuffer(cast(const(ubyte)[])password);
+    auto ns = CredentialNamespace("org.example.kdfconstrained");
+    EncryptedCredentialVault vault;
+    enforce(EncryptedCredentialVault.createNew(path, ns, secret, vault)
+        == CredentialStatus.ok);
+    vault.lock();
+    scope(exit) vault.lock();
+
+    rlimit original;
+    enforce(getrlimit(RLIMIT_AS, &original) == 0, "getrlimit failed");
+    auto pageSize = sysconf(_SC_PAGESIZE);
+    enforce(pageSize > 0, "page size unavailable");
+    auto pages = to!ulong(readText("/proc/self/statm").split[0]);
+    enforce(pages <= ulong.max / cast(ulong)pageSize, "address size overflow");
+    ulong currentBytes = pages * cast(ulong)pageSize;
+    // Leave room for ordinary runtime allocations, but not another
+    // 64 MiB Argon2 allocation. This is virtual address space, not RSS.
+    enum ulong headroom = 16UL * 1024 * 1024;
+    enforce(currentBytes <= ulong.max - headroom, "limit overflow");
+    auto limited = original;
+    enforce(currentBytes + headroom < original.rlim_cur &&
+        currentBytes + headroom <= original.rlim_max,
+        "existing address limit too small for controlled test");
+    limited.rlim_cur = cast(typeof(limited.rlim_cur))(currentBytes + headroom);
+
+    CredentialStatus failed;
+    {
+        enforce(setrlimit(RLIMIT_AS, &limited) == 0, "setrlimit failed");
+        scope(exit) enforce(setrlimit(RLIMIT_AS, &original) == 0,
+            "restore address limit failed");
+        failed = vault.unlock(secret);
+    }
+    enforce(failed == CredentialStatus.storageFailure && vault.isLocked,
+        "constrained unlock must fail closed");
+    // More than the two available slots: leaked permits would prevent recovery.
+    foreach (_; 0 .. 3)
+    {
+        enforce(vault.unlock(secret) == CredentialStatus.ok,
+            "unlock after restoring limit failed");
+        vault.lock();
+    }
+    writeln("address_space_before=", currentBytes, " soft_limit=", limited.rlim_cur);
+    writeln("constrained unlock qualification PASS");
+}
+
 void main(string[] args)
 {
     if (args.length != 3 && args.length != 4)
-        throw new Exception("usage: vault-kdf-benchmark fresh-vault-path samples [all|unlock|concurrent2|concurrent8|64:3|128:3|256:3|512:3|64:5|128:5]");
+        throw new Exception("usage: vault-kdf-benchmark fresh-vault-path samples [all|unlock|constrained|concurrent2|concurrent8|64:3|128:3|256:3|512:3|64:5|128:5]");
     const mode = args.length == 4 ? args[3] : "all";
+    version (linux)
+    {
+        if (mode == "constrained")
+        {
+            if (exists(args[1]) || to!uint(args[2]) != 1)
+                throw new Exception("constrained mode needs one sample and fresh path");
+            constrainedUnlock(args[1]);
+            return;
+        }
+    }
     if (mode == "concurrent2" || mode == "concurrent8")
     {
         const samples = to!uint(args[2]);
