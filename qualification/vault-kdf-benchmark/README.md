@@ -41,3 +41,48 @@ before checking failure status and three successive successful unlocks. This
 is address-space exhaustion, not a physical RAM or cgroup OOM test. A runner
 that cannot establish the controlled limit fails the test rather than skipping.
 Use one sample and a fresh path. CI runs in a separate process with a timeout.
+
+## Qualification receipt — 2026-12-09
+
+PR #134 head c189049a72a9f6bf2f6578a1d125a56f196817d4, merged as
+bfe5828329950cee8fb9d86485c104921e56067f. All ten PR workflows passed.
+Encrypted Vault Gate run 48267007360, jobs 148174895017 (DMD 2.111.0,
+Intel Xeon 6975P-C) and 148174894502 (LDC 1.41.0, AMD EPYC 9V45).
+Raw job logs directly reviewed; ten post-warmup samples per profile.
+Rounded medians in milliseconds and peak RSS in KiB:
+
+| MiB/ops | DMD ms | DMD RSS | LDC ms | LDC RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 64/3 | 62 | 69768 | 76 | 69140 |
+| 128/3 | 140 | 135356 | 158 | 134868 |
+| 256/3 | 297 | 266648 | 333 | 266056 |
+| 512/3 | 665 | 529400 | 707 | 528804 |
+| 64/5 | 81 | 69716 | 101 | 69168 |
+| 128/5 | 199 | 135468 | 233 | 134792 |
+| full unlock 64/3 | 55 | 69948 | 67 | 69068 |
+
+Both two-worker runs accepted 20/20 attempts. Both eight-worker runs accepted
+20/80 and rejected 60/80 with storageFailure; all subsequent sequential
+recovery checks succeeded. Peak RSS for two/eight workers: DMD 135580/136436
+KiB, LDC 135100/135836 KiB. Controlled RLIMIT_AS failure and recovery passed:
+DMD mapped 11333632 bytes, temporary limit 28110848; LDC mapped 10641408,
+limit 27418624. These are synthetic hosted x86-64 results, not comparable
+compiler benchmarks, physical RAM exhaustion tests, or attacker-cost estimates.
+
+## Policy disposition and representative-target handoff
+
+Keep the released 64 MiB/3 write default and accepted legacy read range;
+no silent downgrade, automatic tuning, or new profile admission. Keep the
+512 MiB requested-memory budget and two-slot limit: RSS includes additional
+native/runtime overhead, so this is not a total-memory ceiling. Observed
+contention is consistent with slot admission, not a proof of all schedules.
+The current software implementation is qualified within the tested scope.
+
+Before any default change, #71/#85 must collect the same harness on actual
+supported low-end and desktop devices, with exact commit, compiler, libsodium
+version, CPU, RAM, OS and effective process/cgroup limits, idle and realistic
+load, ten or more samples, latency distribution and peak RSS, plus concurrent
+and constrained recovery results. Candidate profiles must meet interactive
+latency and resource limits without weakening approved security requirements.
+Do not substitute hosted server evidence for that decision. No new default
+is authorized. Physical target evidence is not available in this review.
