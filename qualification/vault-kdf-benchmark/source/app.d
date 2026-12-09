@@ -19,11 +19,110 @@ extern(C) nothrow @nogc
     void sodium_memzero(void*, size_t);
 }
 
+// Separate vaults avoid serializing on one store or sidecar lock. All
+// workers exercise the real process-wide KDF admission via unlock().
+private void concurrentUnlock(string path, uint samples, uint count)
+{
+    import core.thread : Thread;
+    import core.sync.barrier : Barrier;
+    import std.exception : enforce;
+
+    enum string password = "public-concurrent-benchmark-password";
+    auto ns = CredentialNamespace("org.example.kdfconcurrent");
+    EncryptedCredentialVault[] stores;
+    foreach (i; 0 .. count)
+    {
+        auto secret = SecretBuffer(cast(const(ubyte)[])password);
+        EncryptedCredentialVault store;
+        enforce(EncryptedCredentialVault.createNew(path ~ "." ~ to!string(i),
+            ns, secret, store) == CredentialStatus.ok);
+        store.lock();
+        stores ~= store;
+    }
+    scope(exit) foreach (store; stores) store.lock();
+
+    struct Sample
+    {
+        CredentialStatus status;
+        long microseconds;
+        bool locked;
+    }
+    auto results = new Sample[count * (samples + 1)];
+    auto barrier = new Barrier(count);
+    Thread[] workers;
+    Thread makeWorker(uint worker)
+    {
+        return new Thread({
+            auto secret = SecretBuffer(cast(const(ubyte)[])password);
+            auto store = stores[worker];
+            foreach (round; 0 .. samples + 1)
+            {
+                store.lock();
+                barrier.wait();
+                StopWatch sw;
+                sw.start();
+                auto status = store.unlock(secret);
+                sw.stop();
+                results[round * count + worker] =
+                    Sample(status, sw.peek.total!"usecs", store.isLocked);
+                barrier.wait();
+            }
+            store.lock();
+        });
+    }
+    foreach (i; 0 .. count) workers ~= makeWorker(i);
+    foreach (worker; workers) worker.start();
+    foreach (worker; workers) worker.join();
+
+    writeln("round,worker,status,microseconds");
+    size_t accepted, rejected;
+    foreach (round; 0 .. samples + 1)
+    {
+        size_t successes;
+        foreach (worker; 0 .. count)
+        {
+            const result = results[round * count + worker];
+            enforce(result.status == CredentialStatus.ok ||
+                result.status == CredentialStatus.storageFailure,
+                "unexpected unlock status");
+            enforce(result.locked == (result.status != CredentialStatus.ok),
+                "unlock state mismatch");
+            if (result.status == CredentialStatus.ok) ++successes;
+            if (round == 0) continue;
+            if (result.status == CredentialStatus.ok) ++accepted;
+            else ++rejected;
+            writefln("%s,%s,%s,%s", round, worker,
+                result.status, result.microseconds);
+        }
+        enforce(successes > 0, "no successful unlock in round");
+    }
+    // Scheduling can serialize even a simultaneous start; report observed
+    // rejection rather than requiring contention by chance.
+    writeln("accepted=", accepted, " rejected=", rejected);
+    // Sequential recovery checks that no permits leaked during the workload.
+    auto secret = SecretBuffer(cast(const(ubyte)[])password);
+    foreach (store; stores)
+    {
+        enforce(store.unlock(secret) == CredentialStatus.ok,
+            "sequential recovery failed");
+        store.lock();
+    }
+    writeln("concurrent unlock qualification PASS");
+}
+
 void main(string[] args)
 {
     if (args.length != 3 && args.length != 4)
-        throw new Exception("usage: vault-kdf-benchmark fresh-vault-path samples [all|unlock|64:3|128:3|256:3|512:3|64:5|128:5]");
+        throw new Exception("usage: vault-kdf-benchmark fresh-vault-path samples [all|unlock|concurrent2|concurrent8|64:3|128:3|256:3|512:3|64:5|128:5]");
     const mode = args.length == 4 ? args[3] : "all";
+    if (mode == "concurrent2" || mode == "concurrent8")
+    {
+        const samples = to!uint(args[2]);
+        if (samples == 0 || samples > 100 || exists(args[1]))
+            throw new Exception("invalid sample count or existing vault");
+        concurrentUnlock(args[1], samples, mode == "concurrent2" ? 2 : 8);
+        return;
+    }
     if (mode != "all" && mode != "unlock" && mode != "64:3" &&
         mode != "128:3" && mode != "256:3" && mode != "512:3" &&
         mode != "64:5" && mode != "128:5")

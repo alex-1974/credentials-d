@@ -19,3 +19,15 @@ CI runs a one-sample smoke, not representative performance qualification. Run se
 ## Isolated CI evidence
 
 The optional fourth argument selects a single native profile (e.g. `256:3`) or `unlock`; the original invocation defaults to `all`. Build release once, then invoke the executable directly under GNU time for each profile. The native gate records ten post-warmup samples per profile, per-process peak RSS, CPU/cgroup and compiler metadata, and the executable hash. Unlock RSS includes setup and warmup. Hosted CI evidence does not substitute for representative consumer devices. No change to KDF defaults or admission policy.
+
+## Concurrent full-unlock measurement
+
+Modes `concurrent2` and `concurrent8` use distinct synthetic vault files and
+synchronized worker starts, exercising actual process-local admission rather
+than an isolated counter or raw native KDF. Each round records worker status
+and wall latency, omitting the first warmup; failed unlocks must remain locked.
+Sequential unlock recovery must succeed after all workers join. Rejection counts
+are scheduling-dependent, not a proof of maximum simultaneous derivations;
+the independent admission-boundary tests remain mandatory. GNU time peak RSS
+includes setup, warmup and all worker threads. No production costs or limits
+are changed. Use a fresh private directory and remove all generated files.
