@@ -245,6 +245,20 @@ jobs:
             cat "$out/concurrent$workers.csv" "$out/concurrent$workers.time"
           done
 
+      - name: Controlled KDF allocation failure and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          out="$RUNNER_TEMP/credentials-dependencies/kdf-benchmark"
+          exe="$(find qualification/vault-kdf-benchmark -maxdepth 1 -type f -executable -name '*benchmark*' -print)"
+          test -f "$exe"
+          timeout 90s "$exe" "$work/constrained.vault" 1 constrained | tee "$out/constrained.txt"
+          grep -Fx 'constrained unlock qualification PASS' "$out/constrained.txt"
+
       - name: Vault header fuzz target builds
         shell: bash
         run: |
